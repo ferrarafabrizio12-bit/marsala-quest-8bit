@@ -31,7 +31,17 @@ export function setStoredToken(token: string | null): void {
   else localStorage.removeItem(TOKEN_KEY);
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+async function request<T>(
+  path: string,
+  options: RequestInit = {},
+  timeoutMs = 20_000,
+): Promise<T> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    throw new Error(
+      "Sei offline. Controlla la connessione Internet e riprova.",
+    );
+  }
+
   const token = getStoredToken();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -39,18 +49,47 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   };
   if (token) headers.Authorization = `Bearer ${token}`;
 
-  const res = await fetch(`${API_BASE}/api${path}`, { ...options, headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error(data.error || `Errore HTTP ${res.status}`);
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+
+  try {
+    const res = await fetch(`${API_BASE}/api${path}`, {
+      ...options,
+      headers,
+      signal: options.signal ?? controller.signal,
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Errore HTTP ${res.status}`);
+    }
+    return data as T;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      throw new Error(
+        "Il server sta impiegando troppo tempo a rispondere. Riprova tra qualche secondo.",
+      );
+    }
+    if (err instanceof TypeError) {
+      throw new Error(
+        "Impossibile contattare il server. Controlla la connessione.",
+      );
+    }
+    throw err;
+  } finally {
+    window.clearTimeout(timer);
   }
-  return data as T;
 }
 
 export const api = {
+  health: () =>
+    request<{ status: string; service: string; version: string }>(
+      "/health",
+      {},
+      35_000,
+    ),
+
   register: (payload: {
     username: string;
-    nickname: string;
     password: string;
     gender: AvatarGender;
     skinTone: SkinToneId;
@@ -58,26 +97,28 @@ export const api = {
     hairStyle: HairStyleId;
     beard: BeardStyleId;
   }) =>
-    request<{ token: string; user: UserProfile }>("/auth/register", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    request<{ token: string; user: UserProfile }>(
+      "/auth/register",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      35_000,
+    ),
 
   login: (payload: { username: string; password: string }) =>
-    request<{ token: string; user: UserProfile }>("/auth/login", {
-      method: "POST",
-      body: JSON.stringify(payload),
-    }),
+    request<{ token: string; user: UserProfile }>(
+      "/auth/login",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+      35_000,
+    ),
 
   completeOnboarding: () =>
     request<{ onboardingCompleted: boolean }>("/auth/onboarding-complete", {
       method: "PATCH",
-    }),
-
-  updateNickname: (nickname: string) =>
-    request<{ nickname: string }>("/auth/nickname", {
-      method: "PATCH",
-      body: JSON.stringify({ nickname }),
     }),
 
   updateAvatar: (avatar: AvatarConfig) =>
@@ -102,6 +143,12 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  deleteAccount: (password: string) =>
+    request<{ ok: boolean }>("/auth/account", {
+      method: "DELETE",
+      body: JSON.stringify({ password }),
+    }),
+
   getProgress: () =>
     request<{
       user: UserProfile;
@@ -109,7 +156,7 @@ export const api = {
       easterEggs: string[];
       dailyBounty: DailyBountyInfo;
       totalXp: number;
-    }>("/progress"),
+    }>("/progress", {}, 35_000),
 
   activatePrestige: () =>
     request<{

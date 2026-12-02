@@ -10,7 +10,7 @@ import {
   sanitizeSuperuserOverrides,
   sanitizeTitleId,
 } from "../shared/cosmetics.js";
-import type { CardEdition } from "../shared/pois.js";
+import { type CardEdition, EASTER_EGGS } from "../shared/pois.js";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
@@ -19,10 +19,26 @@ if (!connectionString) {
 
 const pool = new Pool({
   connectionString,
+  max: 10,
+  idleTimeoutMillis: 30_000,
+  connectionTimeoutMillis: 10_000,
   ssl: connectionString.includes("localhost")
     ? false
     : { rejectUnauthorized: false },
 });
+
+pool.on("error", (err) => {
+  console.error("[PG POOL ERROR]", err.message);
+});
+
+export async function pingDb(): Promise<boolean> {
+  await pool.query("SELECT 1");
+  return true;
+}
+
+export async function closePool(): Promise<void> {
+  await pool.end();
+}
 
 export type FeedbackCategoryRecord = "suggerimento" | "bug" | "apprezzamento";
 
@@ -43,15 +59,18 @@ export interface UserRecord {
   createdAt: string;
 }
 
-export interface UnlockRecord {
+export interface UnlockSummary {
   poiId: string;
+  xpEarned: number;
+  isHolo: boolean;
+  edition: CardEdition;
+}
+
+export interface UnlockRecord extends UnlockSummary {
   photoDataUrl: string;
   lat: number;
   lng: number;
   accuracy: number;
-  xpEarned: number;
-  isHolo: boolean;
-  edition: CardEdition;
   unlockedAt: string;
 }
 
@@ -72,10 +91,9 @@ export interface LeaderboardRow {
   prestige: number;
   bountyStreak: number;
   isSuperuser: boolean;
-  bonusXp: number;
   unlockedCount: number;
-  poiXp: number;
-  easterEggs: string[];
+  easterEggCount: number;
+  totalXp: number;
 }
 
 interface DbUserRow {
@@ -158,12 +176,20 @@ export async function initDb(): Promise<void> {
   `);
 
   await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_unlocks_user_id ON unlocks (user_id);
+  `);
+
+  await pool.query(`
     CREATE TABLE IF NOT EXISTS easter_eggs (
       user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       egg_id VARCHAR(64) NOT NULL,
       unlocked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
       PRIMARY KEY (user_id, egg_id)
     );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_easter_eggs_user_id ON easter_eggs (user_id);
   `);
 
   await pool.query(`
@@ -176,6 +202,11 @@ export async function initDb(): Promise<void> {
       is_read BOOLEAN NOT NULL DEFAULT FALSE,
       created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
     );
+  `);
+
+  await pool.query(`
+    CREATE INDEX IF NOT EXISTS idx_feedbacks_read_created
+      ON feedbacks (is_read, created_at DESC);
   `);
 
   await pool.query(`
@@ -336,6 +367,41 @@ export async function activateUserPrestige(
   }
 }
 
+export async function deleteUserAccount(userId: string): Promise<void> {
+  await pool.query(`DELETE FROM users WHERE id = $1 AND is_superuser = FALSE`, [
+    userId,
+  ]);
+}
+
+export async function getUserUnlockSummaries(
+  userId: string,
+): Promise<Record<string, UnlockSummary>> {
+  const res = await pool.query<{
+    poi_id: string;
+    xp_earned: number;
+    is_holo: boolean;
+    edition: string;
+  }>(
+    `SELECT poi_id, xp_earned, is_holo, edition FROM unlocks WHERE user_id = $1`,
+    [userId],
+  );
+
+  const map: Record<string, UnlockSummary> = {};
+  for (const r of res.rows) {
+    const edition: CardEdition =
+      r.edition === "golden_hour" || r.edition === "night"
+        ? r.edition
+        : "standard";
+    map[r.poi_id] = {
+      poiId: r.poi_id,
+      xpEarned: Number(r.xp_earned || 0),
+      isHolo: Boolean(r.is_holo),
+      edition,
+    };
+  }
+  return map;
+}
+
 export async function getUserUnlocks(
   userId: string,
 ): Promise<Record<string, UnlockRecord>> {
@@ -465,44 +531,71 @@ export async function claimDailyBountyReward(
   bountyStreak: number;
   bonusXp: number;
 }> {
-  const user = await findUserById(userId);
-  if (!user) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const userRes = await client.query<{
+      bounty_streak: number | null;
+      last_bounty_date: string | null;
+      bonus_xp: number | null;
+    }>(
+      `SELECT bounty_streak, last_bounty_date, bonus_xp
+       FROM users
+       WHERE id = $1
+       FOR UPDATE`,
+      [userId],
+    );
+
+    const row = userRes.rows[0];
+    if (!row) {
+      await client.query("ROLLBACK");
+      return {
+        claimedNow: false,
+        bountyXpAwarded: 0,
+        bountyStreak: 0,
+        bonusXp: 0,
+      };
+    }
+
+    const currentStreak = Number(row.bounty_streak || 0);
+    const currentBonusXp = Number(row.bonus_xp || 0);
+    if (row.last_bounty_date === todayStr) {
+      await client.query("COMMIT");
+      return {
+        claimedNow: false,
+        bountyXpAwarded: 0,
+        bountyStreak: currentStreak,
+        bonusXp: currentBonusXp,
+      };
+    }
+
+    const nextStreak =
+      row.last_bounty_date === yesterdayStr ? currentStreak + 1 : 1;
+    const award = nextStreak >= 3 ? 150 : 100;
+    const nextBonusXp = currentBonusXp + award;
+
+    await client.query(
+      `UPDATE users
+       SET bounty_streak = $2,
+           last_bounty_date = $3,
+           bonus_xp = $4
+       WHERE id = $1`,
+      [userId, nextStreak, todayStr, nextBonusXp],
+    );
+
+    await client.query("COMMIT");
     return {
-      claimedNow: false,
-      bountyXpAwarded: 0,
-      bountyStreak: 0,
-      bonusXp: 0,
+      claimedNow: true,
+      bountyXpAwarded: award,
+      bountyStreak: nextStreak,
+      bonusXp: nextBonusXp,
     };
+  } catch (err) {
+    await client.query("ROLLBACK");
+    throw err;
+  } finally {
+    client.release();
   }
-  if (user.lastBountyDate === todayStr) {
-    return {
-      claimedNow: false,
-      bountyXpAwarded: 0,
-      bountyStreak: user.bountyStreak,
-      bonusXp: user.bonusXp,
-    };
-  }
-
-  const nextStreak =
-    user.lastBountyDate === yesterdayStr ? user.bountyStreak + 1 : 1;
-  const award = nextStreak >= 3 ? 150 : 100;
-  const nextBonusXp = user.bonusXp + award;
-
-  await pool.query(
-    `UPDATE users
-     SET bounty_streak = $2,
-         last_bounty_date = $3,
-         bonus_xp = $4
-     WHERE id = $1`,
-    [userId, nextStreak, todayStr, nextBonusXp],
-  );
-
-  return {
-    claimedNow: true,
-    bountyXpAwarded: award,
-    bountyStreak: nextStreak,
-    bonusXp: nextBonusXp,
-  };
 }
 
 export async function getUserEasterEggs(userId: string): Promise<string[]> {
@@ -607,7 +700,10 @@ export async function deleteFeedback(feedbackId: string): Promise<void> {
   await pool.query(`DELETE FROM feedbacks WHERE id = $1`, [feedbackId]);
 }
 
-export async function getLeaderboardRows(): Promise<LeaderboardRow[]> {
+export async function getLeaderboardRows(limit = 20): Promise<LeaderboardRow[]> {
+  const eggIds = EASTER_EGGS.map((e) => e.id);
+  const eggXps = EASTER_EGGS.map((e) => e.xp);
+
   const res = await pool.query<{
     username: string;
     avatar_config: unknown;
@@ -615,11 +711,14 @@ export async function getLeaderboardRows(): Promise<LeaderboardRow[]> {
     prestige: number | null;
     bounty_streak: number | null;
     is_superuser: boolean | null;
-    bonus_xp: number | null;
     unlocked_count: number;
-    poi_xp: number;
-    easter_eggs: string[];
-  }>(`
+    easter_egg_count: number;
+    total_xp: number;
+  }>(
+    `
+    WITH egg_catalog AS (
+      SELECT * FROM unnest($1::text[], $2::int[]) AS t(id, xp)
+    )
     SELECT
       u.username,
       u.avatar_config,
@@ -627,10 +726,13 @@ export async function getLeaderboardRows(): Promise<LeaderboardRow[]> {
       u.prestige,
       u.bounty_streak,
       u.is_superuser,
-      u.bonus_xp,
       COALESCE(un.unlocked_count, 0)::int AS unlocked_count,
-      COALESCE(un.poi_xp, 0)::int AS poi_xp,
-      COALESCE(ee.egg_ids, ARRAY[]::text[]) AS easter_eggs
+      COALESCE(ee.egg_count, 0)::int AS easter_egg_count,
+      (
+        COALESCE(u.bonus_xp, 0) +
+        COALESCE(un.poi_xp, 0) +
+        COALESCE(ee.egg_xp, 0)
+      )::int AS total_xp
     FROM users u
     LEFT JOIN (
       SELECT user_id, COUNT(*)::int AS unlocked_count, COALESCE(SUM(xp_earned), 0)::int AS poi_xp
@@ -638,11 +740,19 @@ export async function getLeaderboardRows(): Promise<LeaderboardRow[]> {
       GROUP BY user_id
     ) un ON un.user_id = u.id
     LEFT JOIN (
-      SELECT user_id, ARRAY_AGG(egg_id) AS egg_ids
-      FROM easter_eggs
-      GROUP BY user_id
+      SELECT
+        e.user_id,
+        COUNT(*)::int AS egg_count,
+        COALESCE(SUM(ec.xp), 0)::int AS egg_xp
+      FROM easter_eggs e
+      LEFT JOIN egg_catalog ec ON ec.id = e.egg_id
+      GROUP BY e.user_id
     ) ee ON ee.user_id = u.id
-  `);
+    ORDER BY total_xp DESC, COALESCE(u.prestige, 0) DESC, unlocked_count DESC, u.created_at ASC
+    LIMIT $3
+    `,
+    [eggIds, eggXps, limit],
+  );
 
   return res.rows.map((r) => ({
     username: r.username,
@@ -651,9 +761,8 @@ export async function getLeaderboardRows(): Promise<LeaderboardRow[]> {
     prestige: Number(r.prestige || 0),
     bountyStreak: Number(r.bounty_streak || 0),
     isSuperuser: Boolean(r.is_superuser),
-    bonusXp: Number(r.bonus_xp || 0),
     unlockedCount: Number(r.unlocked_count || 0),
-    poiXp: Number(r.poi_xp || 0),
-    easterEggs: Array.isArray(r.easter_eggs) ? r.easter_eggs : [],
+    easterEggCount: Number(r.easter_egg_count || 0),
+    totalXp: Number(r.total_xp || 0),
   }));
 }

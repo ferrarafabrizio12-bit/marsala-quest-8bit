@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   type AvatarConfig,
   type AvatarGender,
@@ -30,7 +30,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [registerStep, setRegisterStep] = useState<1 | 2>(1);
 
   const [username, setUsername] = useState("");
-  const [nickname, setNickname] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
 
@@ -42,7 +41,15 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const [beard, setBeard] = useState<BeardStyleId>("none");
 
   const [loading, setLoading] = useState(false);
+  const [slowConnect, setSlowConnect] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // Pre-risveglia il backend (es. cold start su Render) mentre l'utente inserisce le credenziali
+  useEffect(() => {
+    void api.health().catch(() => {
+      // Silenzioso: eventuale errore verrà gestito al submit
+    });
+  }, []);
 
   const scrollToTop = () => {
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
@@ -83,27 +90,21 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
   const handleNextRegisterStep = () => {
     sound8bit.prime();
     const cleanUser = username.trim();
-    const cleanNick = nickname.trim();
 
     if (
       cleanUser.length < 3 ||
-      cleanUser.length > 30 ||
+      cleanUser.length > 20 ||
       !USERNAME_REGEX.test(cleanUser)
     ) {
       sound8bit.error();
       setError(
-        "Username tra 3 e 30 caratteri (solo lettere, numeri, punti, _ o -).",
+        "Username tra 3 e 20 caratteri (solo lettere, numeri, punti, _ o -).",
       );
-      return;
-    }
-    if (cleanNick.length < 2 || cleanNick.length > 20) {
-      sound8bit.error();
-      setError("Nickname tra 2 e 20 caratteri.");
       return;
     }
     if (password.length < 6 || password.length > 100) {
       sound8bit.error();
-      setError("Password minimo 6 caratteri.");
+      setError("Password tra 6 e 100 caratteri.");
       return;
     }
 
@@ -125,6 +126,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
     sound8bit.click();
     setError(null);
     setLoading(true);
+    setSlowConnect(false);
+    const slowTimer = window.setTimeout(() => setSlowConnect(true), 3000);
 
     try {
       const res =
@@ -132,7 +135,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
           ? await api.login({ username, password })
           : await api.register({
               username,
-              nickname,
               password,
               gender,
               skinTone,
@@ -155,11 +157,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       const msg =
         err instanceof Error ? err.message : "Errore di autenticazione.";
       setError(msg);
-      if (mode === "register" && /username|nickname|password/i.test(msg)) {
+      if (mode === "register" && /username|password/i.test(msg)) {
         setRegisterStep(1);
         scrollToTop();
       }
     } finally {
+      window.clearTimeout(slowTimer);
+      setSlowConnect(false);
       setLoading(false);
     }
   };
@@ -255,34 +259,23 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
               <>
                 <div>
                   <label className="block font-pixel text-[8px] text-[#ffd166] mb-1">
-                    USERNAME
+                    {mode === "register"
+                      ? "USERNAME (VISIBILE IN CLASSIFICA)"
+                      : "USERNAME"}
                   </label>
                   <input
                     type="text"
                     required
+                    maxLength={20}
                     autoComplete="username"
+                    autoCapitalize="none"
+                    autoCorrect="off"
                     value={username}
                     onChange={(e) => setUsername(e.target.value)}
-                    placeholder="es. lilibeo89"
+                    placeholder="es. lilibeo89 (3-20 caratteri)"
                     className="w-full bg-[#090d18] border-[3px] border-[#4cc9f0] px-3 py-2 text-xl text-white outline-none focus:border-[#ffd166]"
                   />
                 </div>
-
-                {mode === "register" && (
-                  <div>
-                    <label className="block font-pixel text-[8px] text-[#ffd166] mb-1">
-                      NICKNAME IN CLASSIFICA
-                    </label>
-                    <input
-                      type="text"
-                      required
-                      value={nickname}
-                      onChange={(e) => setNickname(e.target.value)}
-                      placeholder="Nome visibile agli altri player"
-                      className="w-full bg-[#090d18] border-[3px] border-[#4cc9f0] px-3 py-2 text-xl text-white outline-none focus:border-[#ffd166]"
-                    />
-                  </div>
-                )}
 
                 <div>
                   <label className="block font-pixel text-[8px] text-[#ffd166] mb-1">
@@ -509,6 +502,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
             {error && (
               <div className="bg-[#4c0519] border-2 border-[#ff4d6d] p-2.5 text-lg text-[#fecdd3]">
                 ⚠ {error}
+              </div>
+            )}
+
+            {loading && slowConnect && (
+              <div className="bg-[#091534] border-2 border-[#4cc9f0] p-2.5 text-lg text-[#bae6fd] text-center">
+                ⏳ Risveglio del server in corso (al primo accesso può impiegare
+                20–30 secondi)...
               </div>
             )}
 

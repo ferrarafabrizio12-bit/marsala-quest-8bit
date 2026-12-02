@@ -10,6 +10,7 @@ const GITHUB_URL = "https://github.com/ferrarafabrizio12-bit";
 interface InfoFeedbackModalProps {
   isSuperuser?: boolean;
   onOpenTutorial: () => void;
+  onAccountDeleted: () => void;
   onClose: () => void;
 }
 
@@ -43,6 +44,7 @@ function formatCountdown(ms: number): string {
 export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   isSuperuser = false,
   onOpenTutorial,
+  onAccountDeleted,
   onClose,
 }) => {
   const [tab, setTab] = useState<"feedback" | "about" | "inbox">("feedback");
@@ -59,6 +61,11 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   const [inbox, setInbox] = useState<FeedbackItem[]>([]);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+
+  const [showDeleteBox, setShowDeleteBox] = useState(false);
+  const [deletePassword, setDeletePassword] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   const remainingMs = cooldownEndMs ? Math.max(0, cooldownEndMs - nowMs) : 0;
   const isOnCooldown = !isSuperuser && remainingMs > 0;
@@ -196,6 +203,32 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
       sound8bit.error();
     } finally {
       setBusyId(null);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async (e: React.FormEvent) => {
+    e.preventDefault();
+    sound8bit.prime();
+    if (!deletePassword) {
+      sound8bit.error();
+      setDeleteError("Inserisci la tua password per confermare.");
+      return;
+    }
+    setDeleteError(null);
+    setDeletingAccount(true);
+    try {
+      await api.deleteAccount(deletePassword);
+      sound8bit.back();
+      onAccountDeleted();
+    } catch (err) {
+      sound8bit.error();
+      setDeleteError(
+        err instanceof Error
+          ? err.message
+          : "Impossibile eliminare l’account.",
+      );
+    } finally {
+      setDeletingAccount(false);
     }
   };
 
@@ -418,15 +451,21 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
               </p>
             </div>
 
-            <div className="bg-[#090d18] border-2 border-[#2e3d6b] p-2.5 text-left">
-              <p className="font-pixel text-[7px] text-[#4cc9f0] mb-1">
-                🔒 PRIVACY &amp; GPS
+            <div className="bg-[#090d18] border-2 border-[#2e3d6b] p-2.5 text-left space-y-1.5">
+              <p className="font-pixel text-[7px] text-[#4cc9f0]">
+                🔒 PRIVACY, DATI &amp; GPS
               </p>
               <p className="text-base text-[#94a3b8] leading-tight">
-                La posizione GPS viene usata solo mentre l’app è aperta per la
-                bussola e per verificare lo sblocco dei monumenti: nessun
-                tracciamento in background. Le foto scattate restano visibili
-                esclusivamente nella tua Marsala-Dex.
+                La posizione GPS viene usata solo a schermo aperto per bussola e
+                verifica sblocco dei luoghi (nessun tracciamento in background).
+                Le foto scattate vengono ricomposte senza metadati EXIF e
+                restano visibili solo nella tua Marsala-Dex.
+              </p>
+              <p className="text-base text-[#94a3b8] leading-tight">
+                L’app utilizza esclusivamente archiviazione tecnica locale
+                (<code className="text-[#cbd5e1]">localStorage</code> per
+                sessione JWT e filtri) e servizi cartografici OpenStreetMap /
+                OSRM per mappe e percorsi pedonali.
               </p>
             </div>
 
@@ -464,6 +503,72 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
             >
               🎓 RIVEDI IL TUTORIAL DELL’APP
             </button>
+
+            {!isSuperuser && (
+              <div className="bg-[#1a0912] border-2 border-[#7f1d1d] p-2.5 text-left space-y-2">
+                {!showDeleteBox ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      sound8bit.click();
+                      setShowDeleteBox(true);
+                      setDeleteError(null);
+                    }}
+                    className="w-full font-pixel text-[7px] text-[#fca5a5] hover:text-[#ff4d6d] py-1 text-center"
+                  >
+                    🗑️ ELIMINA IL MIO ACCOUNT E TUTTI I DATI
+                  </button>
+                ) : (
+                  <form
+                    onSubmit={(e) => void handleConfirmDeleteAccount(e)}
+                    className="space-y-2"
+                  >
+                    <p className="font-pixel text-[7px] text-[#ff4d6d]">
+                      ⚠ CANCELLAZIONE DEFINITIVA ACCOUNT
+                    </p>
+                    <p className="text-base text-[#fecdd3] leading-tight">
+                      Questa azione elimina per sempre profilo, progressi,
+                      Trading Card e segreti sbloccati. Inserisci la tua
+                      password per confermare:
+                    </p>
+                    <input
+                      type="password"
+                      required
+                      autoComplete="current-password"
+                      value={deletePassword}
+                      onChange={(e) => setDeletePassword(e.target.value)}
+                      placeholder="Password attuale"
+                      className="w-full bg-[#090d18] border-2 border-[#ff4d6d] px-2.5 py-1.5 text-lg text-white outline-none"
+                    />
+                    {deleteError && (
+                      <p className="text-base text-[#fecdd3]">⚠ {deleteError}</p>
+                    )}
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <button
+                        type="button"
+                        disabled={deletingAccount}
+                        onClick={() => {
+                          sound8bit.back();
+                          setShowDeleteBox(false);
+                          setDeletePassword("");
+                          setDeleteError(null);
+                        }}
+                        className="nes-btn py-2 bg-[#26335c] text-white text-[7px]"
+                      >
+                        ANNULLA
+                      </button>
+                      <button
+                        type="submit"
+                        disabled={deletingAccount}
+                        className="nes-btn py-2 bg-[#be123c] text-white text-[7px] disabled:opacity-50"
+                      >
+                        {deletingAccount ? "ELIMINAZIONE..." : "CONFERMA ✕"}
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </div>
+            )}
           </div>
         )}
 

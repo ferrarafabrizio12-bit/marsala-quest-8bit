@@ -302,7 +302,11 @@ function renderCardCanvas(params: {
         : "MARSALA QUEST 8-BIT";
   ctx.fillText(`${footerTag} • ${dateStr}`, 34, 740);
 
-  return canvas.toDataURL("image/jpeg", 0.86);
+  const out = canvas.toDataURL("image/jpeg", 0.86);
+  if (out.length > 1_700_000) {
+    return canvas.toDataURL("image/jpeg", 0.72);
+  }
+  return out;
 }
 
 export const CameraCardModal: React.FC<CameraCardModalProps> = ({
@@ -394,15 +398,28 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
 
   useEffect(() => {
     if (!rawPhoto) return;
+    let cancelled = false;
     const img = new Image();
     img.onload = () => {
-      setCardPreview(buildCurrentCardDataUrl(img));
+      if (!cancelled) {
+        setCardPreview(buildCurrentCardDataUrl(img));
+      }
+    };
+    img.onerror = () => {
+      if (!cancelled) {
+        setRawPhoto(null);
+        setError("Impossibile elaborare questa foto. Riprova a scattare.");
+      }
     };
     img.src = rawPhoto;
+    return () => {
+      cancelled = true;
+    };
   }, [rawPhoto, buildCurrentCardDataUrl]);
 
   const handleFilePicked = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
     const reader = new FileReader();
     reader.onload = () => {
@@ -411,6 +428,9 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
         setRawPhoto(reader.result);
         setError(null);
       }
+    };
+    reader.onerror = () => {
+      setError("Errore durante la lettura della foto dal dispositivo.");
     };
     reader.readAsDataURL(file);
   };

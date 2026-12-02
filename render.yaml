@@ -1,0 +1,23 @@
+services:
+  - type: web
+    name: marsala-quest-8bit-api
+    runtime: node
+    plan: free
+    buildCommand: npm ci
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PORT
+        value: 10000
+      - key: DATABASE_URL
+        sync: false
+      - key: JWT_SECRET
+        generateValue: true
+      - key: FRONTEND_URL
+        sync: false
+      - key: SUPERUSER_USERNAME
+        sync: false
+      - key: SUPERUSER_PASSWORD
+        sync: false

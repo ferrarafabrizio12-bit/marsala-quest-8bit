@@ -1,4 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   EASTER_EGGS,
   MARSALA_POIS,
@@ -25,19 +32,44 @@ import { type WalkingRouteData, fetchWalkingRoute } from "./utils/walkingRoute";
 import { sound8bit } from "./utils/sound8bit";
 import { AuthScreen } from "./components/AuthScreen";
 import { MarsalaFogMap } from "./components/MarsalaFogMap";
-import { CameraCardModal } from "./components/CameraCardModal";
-import { LilibeoMedalModal } from "./components/LilibeoMedalModal";
-import { AvatarWardrobeModal } from "./components/AvatarWardrobeModal";
 import { WayfinderCompass } from "./components/WayfinderCompass";
-import { TravelPostcardModal } from "./components/TravelPostcardModal";
-import { OnboardingTutorialModal } from "./components/OnboardingTutorialModal";
-import { InfoFeedbackModal } from "./components/InfoFeedbackModal";
 import {
   BottomDock,
   DexModal,
   HudBar,
   LeaderboardModal,
 } from "./components/HudAndDex";
+
+const CameraCardModal = lazy(() =>
+  import("./components/CameraCardModal").then((m) => ({
+    default: m.CameraCardModal,
+  })),
+);
+const LilibeoMedalModal = lazy(() =>
+  import("./components/LilibeoMedalModal").then((m) => ({
+    default: m.LilibeoMedalModal,
+  })),
+);
+const AvatarWardrobeModal = lazy(() =>
+  import("./components/AvatarWardrobeModal").then((m) => ({
+    default: m.AvatarWardrobeModal,
+  })),
+);
+const TravelPostcardModal = lazy(() =>
+  import("./components/TravelPostcardModal").then((m) => ({
+    default: m.TravelPostcardModal,
+  })),
+);
+const OnboardingTutorialModal = lazy(() =>
+  import("./components/OnboardingTutorialModal").then((m) => ({
+    default: m.OnboardingTutorialModal,
+  })),
+);
+const InfoFeedbackModal = lazy(() =>
+  import("./components/InfoFeedbackModal").then((m) => ({
+    default: m.InfoFeedbackModal,
+  })),
+);
 import type {
   DailyBountyInfo,
   LeaderboardEntry,
@@ -65,6 +97,10 @@ export default function App() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [booting, setBooting] = useState(true);
   const [slowBoot, setSlowBoot] = useState(false);
+  const [bootError, setBootError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== "undefined" ? navigator.onLine : true,
+  );
   const [unlocks, setUnlocks] = useState<Record<string, UnlockData>>({});
   const [easterEggs, setEasterEggs] = useState<string[]>([]);
   const [dailyBounty, setDailyBounty] = useState<DailyBountyInfo>(() =>
@@ -139,6 +175,7 @@ export default function App() {
   }, []);
 
   const loadProgress = useCallback(async () => {
+    setBootError(null);
     const timer = setTimeout(() => setSlowBoot(true), 3000);
     try {
       const data = await api.getProgress();
@@ -153,15 +190,68 @@ export default function App() {
           ),
       );
       setTotalXp(data.totalXp);
-    } catch {
-      setStoredToken(null);
-      setUser(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      const isAuthFailure =
+        /token|sessione|login|utente non trovato|non valida|401|404/i.test(
+          msg,
+        );
+      if (isAuthFailure) {
+        setStoredToken(null);
+        setUser(null);
+      } else {
+        setBootError(
+          msg || "Impossibile contattare il server. Controlla la connessione.",
+        );
+      }
     } finally {
       clearTimeout(timer);
       setSlowBoot(false);
       setBooting(false);
     }
   }, []);
+
+  useEffect(() => {
+    const handleOnline = () => setIsOnline(true);
+    const handleOffline = () => setIsOnline(false);
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+    return () => {
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      if (showTutorial) return;
+      if (sibillaDialog) setSibillaDialog(false);
+      else if (showPrestigeConfirm && !activatingPrestige)
+        setShowPrestigeConfirm(false);
+      else if (showInfoModal) setShowInfoModal(false);
+      else if (showMedal) setShowMedal(false);
+      else if (showLeaderboard) setShowLeaderboard(false);
+      else if (showPostcard) setShowPostcard(false);
+      else if (showWardrobe) setShowWardrobe(false);
+      else if (showDex) setShowDex(false);
+      else if (selectedPoi) setSelectedPoi(null);
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [
+    showTutorial,
+    sibillaDialog,
+    showPrestigeConfirm,
+    activatingPrestige,
+    showInfoModal,
+    showMedal,
+    showLeaderboard,
+    showPostcard,
+    showWardrobe,
+    showDex,
+    selectedPoi,
+  ]);
 
   useEffect(() => {
     if (getStoredToken()) void loadProgress();
@@ -691,6 +781,42 @@ export default function App() {
     );
   }
 
+  if (!user && bootError) {
+    return (
+      <div className="h-[100dvh] w-screen flex items-center justify-center p-4 bg-[#0b0e1a]">
+        <div className="nes-box-gold max-w-md w-full p-5 text-center space-y-3">
+          <p className="text-4xl">📡</p>
+          <h1 className="font-pixel text-xs text-[#ffd166]">
+            SERVER NON RAGGIUNGIBILE
+          </h1>
+          <p className="text-xl text-[#cbd5e1] leading-snug">{bootError}</p>
+          <div className="space-y-2 pt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setBooting(true);
+                void loadProgress();
+              }}
+              className="nes-btn w-full py-3 bg-[#38e54d] text-black text-[9px]"
+            >
+              🔄 RIPROVA CONNESSIONE
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setStoredToken(null);
+                setBootError(null);
+              }}
+              className="nes-btn w-full py-2.5 bg-[#26335c] text-white text-[8px]"
+            >
+              🔑 TORNA AL LOGIN
+            </button>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
   if (!user) {
     return (
       <AuthScreen
@@ -784,6 +910,12 @@ export default function App() {
 
       {crtEnabled && (
         <div className="fixed inset-0 z-[500] pointer-events-none crt-scanlines opacity-40" />
+      )}
+
+      {!isOnline && (
+        <div className="fixed top-2 left-1/2 -translate-x-1/2 z-[1200] bg-[#4c0519] border-2 border-[#ff4d6d] px-3 py-1 text-base text-[#ffe4e6] shadow-[2px_2px_0_#000] pointer-events-none">
+          📡 OFFLINE • Connessione assente
+        </div>
       )}
 
       {toast && (
@@ -902,55 +1034,57 @@ export default function App() {
         </div>
       )}
 
-      {selectedPoi && (
-        <CameraCardModal
-          poi={selectedPoi}
-          username={user.username}
-          isSuperuser={Boolean(user.isSuperuser)}
-          prestige={user.prestige}
-          theme={theme}
-          isDailyBounty={dailyBounty.poiId === selectedPoi.id}
-          bountyCompletedToday={dailyBounty.completedToday}
-          bountyBonusXp={dailyBounty.bonusXp}
-          gps={gps}
-          existingUnlock={unlocks[selectedPoi.id]}
-          onClose={() => {
-            sound8bit.back();
-            setSelectedPoi(null);
-          }}
-          onTrackWithCompass={(poi) => {
-            sound8bit.navStart();
-            void gps.requestCompassPermission();
-            setNavTargetPoi(poi);
-            setSelectedPoi(null);
-            showToast(`🧭 Percorso stradale avviato verso ${poi.name}!`);
-          }}
-          onSubmitUnlock={handleUnlockSubmit}
-          onLockPoi={handleLockPoi}
-        />
-      )}
+      <Suspense fallback={null}>
+        {selectedPoi && (
+          <CameraCardModal
+            poi={selectedPoi}
+            username={user.username}
+            isSuperuser={Boolean(user.isSuperuser)}
+            prestige={user.prestige}
+            theme={theme}
+            isDailyBounty={dailyBounty.poiId === selectedPoi.id}
+            bountyCompletedToday={dailyBounty.completedToday}
+            bountyBonusXp={dailyBounty.bonusXp}
+            gps={gps}
+            existingUnlock={unlocks[selectedPoi.id]}
+            onClose={() => {
+              sound8bit.back();
+              setSelectedPoi(null);
+            }}
+            onTrackWithCompass={(poi) => {
+              sound8bit.navStart();
+              void gps.requestCompassPermission();
+              setNavTargetPoi(poi);
+              setSelectedPoi(null);
+              showToast(`🧭 Percorso stradale avviato verso ${poi.name}!`);
+            }}
+            onSubmitUnlock={handleUnlockSubmit}
+            onLockPoi={handleLockPoi}
+          />
+        )}
 
-      {showWardrobe && (
-        <AvatarWardrobeModal
-          avatar={user.avatar}
-          titleId={user.title}
-          username={user.username}
-          isSuperuser={Boolean(user.isSuperuser)}
-          superuserOverrides={user.superuserOverrides}
-          unlockedCardsCount={unlockedCount}
-          easterEggs={easterEggs}
-          prestige={user.prestige}
-          bountyStreak={user.bountyStreak}
-          editionsOwned={editionsOwned}
-          onSave={handleSaveAvatar}
-          onSaveTitle={handleSaveTitle}
-          onSaveSuperuserOverrides={handleSaveSuperuserOverrides}
-          onClose={() => {
-            sound8bit.back();
-            setShowWardrobe(false);
-          }}
-        />
-      )}
+        {showWardrobe && (
+          <AvatarWardrobeModal
+            avatar={user.avatar}
+            titleId={user.title}
+            username={user.username}
+            isSuperuser={Boolean(user.isSuperuser)}
+            superuserOverrides={user.superuserOverrides}
+            unlockedCardsCount={unlockedCount}
+            easterEggs={easterEggs}
+            prestige={user.prestige}
+            bountyStreak={user.bountyStreak}
+            editionsOwned={editionsOwned}
+            onSave={handleSaveAvatar}
+            onSaveTitle={handleSaveTitle}
+            onSaveSuperuserOverrides={handleSaveSuperuserOverrides}
+            onClose={() => {
+              sound8bit.back();
+              setShowWardrobe(false);
+            }}
+          />
+        )}
+      </Suspense>
 
       {showDex && (
         <DexModal
@@ -983,19 +1117,6 @@ export default function App() {
         />
       )}
 
-      {showPostcard && (
-        <TravelPostcardModal
-          user={user}
-          unlocks={unlocks}
-          easterEggsCount={easterEggs.length}
-          totalXp={totalXp}
-          onClose={() => {
-            sound8bit.back();
-            setShowPostcard(false);
-          }}
-        />
-      )}
-
       {showLeaderboard && (
         <LeaderboardModal
           entries={leaderboard}
@@ -1007,40 +1128,56 @@ export default function App() {
         />
       )}
 
-      {showMedal && (
-        <LilibeoMedalModal
-          username={user.username}
-          totalXp={totalXp}
-          easterEggCount={easterEggs.length}
-          prestige={user.prestige}
-          unlockedCount={unlockedCount}
-          isSuperuser={Boolean(user.isSuperuser)}
-          avatar={user.avatar}
-          titleId={user.title}
-          onClose={() => {
-            sound8bit.back();
-            setShowMedal(false);
-          }}
-        />
-      )}
+      <Suspense fallback={null}>
+        {showPostcard && (
+          <TravelPostcardModal
+            user={user}
+            unlocks={unlocks}
+            easterEggsCount={easterEggs.length}
+            totalXp={totalXp}
+            onClose={() => {
+              sound8bit.back();
+              setShowPostcard(false);
+            }}
+          />
+        )}
 
-      {showInfoModal && (
-        <InfoFeedbackModal
-          isSuperuser={Boolean(user.isSuperuser)}
-          onOpenTutorial={() => setShowTutorial(true)}
-          onClose={() => {
-            sound8bit.back();
-            setShowInfoModal(false);
-          }}
-        />
-      )}
+        {showMedal && (
+          <LilibeoMedalModal
+            username={user.username}
+            totalXp={totalXp}
+            easterEggCount={easterEggs.length}
+            prestige={user.prestige}
+            unlockedCount={unlockedCount}
+            isSuperuser={Boolean(user.isSuperuser)}
+            avatar={user.avatar}
+            titleId={user.title}
+            onClose={() => {
+              sound8bit.back();
+              setShowMedal(false);
+            }}
+          />
+        )}
 
-      {showTutorial && (
-        <OnboardingTutorialModal
-          username={user.username}
-          onFinish={handleFinishTutorial}
-        />
-      )}
+        {showInfoModal && (
+          <InfoFeedbackModal
+            isSuperuser={Boolean(user.isSuperuser)}
+            onOpenTutorial={() => setShowTutorial(true)}
+            onAccountDeleted={handleLogout}
+            onClose={() => {
+              sound8bit.back();
+              setShowInfoModal(false);
+            }}
+          />
+        )}
+
+        {showTutorial && (
+          <OnboardingTutorialModal
+            username={user.username}
+            onFinish={handleFinishTutorial}
+          />
+        )}
+      </Suspense>
     </main>
   );
 }

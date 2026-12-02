@@ -83,12 +83,24 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
   const mainMapRef = useRef<L.Map | null>(null);
 
   const poiMarkersRef = useRef(new Map<string, L.Marker>());
+  const markerStateKeysRef = useRef(new Map<string, string>());
   const playerMarkerRef = useRef<L.Marker | null>(null);
   const accuracyCircleRef = useRef<L.Circle | null>(null);
   const routeShadowRef = useRef<L.Polyline | null>(null);
   const routeLineRef = useRef<L.Polyline | null>(null);
 
+  const voronoiBuffersRef = useRef<{
+    gw: number;
+    gh: number;
+    imgData: ImageData;
+    ownerGrid: Int16Array;
+  } | null>(null);
+  const poiXBufRef = useRef(new Float32Array(MARSALA_POIS.length));
+  const poiYBufRef = useRef(new Float32Array(MARSALA_POIS.length));
+  const poiUnlockedBufRef = useRef(new Uint8Array(MARSALA_POIS.length));
+
   const [zoomLevel, setZoomLevel] = useState<number>(14);
+  const zoomLevelRef = useRef<number>(14);
   const [minZoom, setMinZoom] = useState<number>(() => getResponsiveMinZoom());
 
   const minZoomRef = useRef<number>(minZoom);
@@ -112,7 +124,10 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
 
     const center = mainMap.getCenter();
     const zoom = mainMap.getZoom();
-    setZoomLevel(zoom);
+    if (zoomLevelRef.current !== zoom) {
+      zoomLevelRef.current = zoom;
+      setZoomLevel(zoom);
+    }
 
     colorMap.setView(center, zoom, { animate: false });
 
@@ -165,13 +180,24 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
     const octx = off.getContext("2d");
     if (!octx) return;
 
-    const imgData = octx.createImageData(gw, gh);
+    let bufs = voronoiBuffersRef.current;
+    if (!bufs || bufs.gw !== gw || bufs.gh !== gh) {
+      bufs = {
+        gw,
+        gh,
+        imgData: octx.createImageData(gw, gh),
+        ownerGrid: new Int16Array(gw * gh),
+      };
+      voronoiBuffersRef.current = bufs;
+    }
+
+    const { imgData, ownerGrid } = bufs;
     const data = imgData.data;
 
     const count = MARSALA_POIS.length;
-    const poiX = new Float32Array(count);
-    const poiY = new Float32Array(count);
-    const poiUnlocked = new Uint8Array(count);
+    const poiX = poiXBufRef.current;
+    const poiY = poiYBufRef.current;
+    const poiUnlocked = poiUnlockedBufRef.current;
 
     for (let i = 0; i < count; i++) {
       const p = MARSALA_POIS[i];
@@ -180,8 +206,6 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
       poiY[i] = pt.y / step;
       poiUnlocked[i] = currentUnlocks[p.id] ? 1 : 0;
     }
-
-    const ownerGrid = new Int16Array(gw * gh);
 
     for (let y = 0; y < gh; y++) {
       const rowOffset = y * gw;
@@ -340,6 +364,7 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
       mainMapRef.current = null;
       colorMapRef.current = null;
       poiMarkersRef.current.clear();
+      markerStateKeysRef.current.clear();
       playerMarkerRef.current = null;
       accuracyCircleRef.current = null;
       routeShadowRef.current = null;
@@ -414,6 +439,7 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
         if (existing) {
           existing.remove();
           poiMarkersRef.current.delete(poi.id);
+          markerStateKeysRef.current.delete(poi.id);
         }
         return;
       }
@@ -457,6 +483,13 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
             ? "pixel-bounce"
             : "";
       const shouldShowLabel = showLabels || inRange || isTarget;
+      const stateKey = `${unlocked ? 1 : 0}|${isHolo ? 1 : 0}|${inRange ? 1 : 0}|${isTarget ? 1 : 0}|${isBounty ? 1 : 0}|${shouldShowLabel ? 1 : 0}`;
+      const zIndex = isTarget ? 700 : inRange ? 650 : unlocked ? 540 : 480;
+
+      if (existing && markerStateKeysRef.current.get(poi.id) === stateKey) {
+        return;
+      }
+
       const boxSize = shouldShowLabel ? 34 : 26;
       const fontSize = shouldShowLabel ? 13 : 10;
 
@@ -502,15 +535,15 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
         iconSize: [0, 0],
       });
 
+      markerStateKeysRef.current.set(poi.id, stateKey);
+
       if (existing) {
         existing.setIcon(icon);
-        existing.setZIndexOffset(
-          isTarget ? 700 : inRange ? 650 : unlocked ? 540 : 480,
-        );
+        existing.setZIndexOffset(zIndex);
       } else {
         const marker = L.marker([poi.lat, poi.lng], {
           icon,
-          zIndexOffset: isTarget ? 700 : inRange ? 650 : unlocked ? 540 : 480,
+          zIndexOffset: zIndex,
         }).addTo(map);
         marker.on("click", () => {
           sound8bit.click();

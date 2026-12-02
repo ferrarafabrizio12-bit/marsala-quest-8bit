@@ -13,8 +13,12 @@ interface CacheEntry {
   fromLng: number;
   toLat: number;
   toLng: number;
+  fetchedAt: number;
   data: WalkingRouteData;
 }
+
+const ROUTE_REFETCH_DISTANCE_METERS = 35;
+const ROUTE_MIN_REFETCH_MS = 20_000;
 
 let routeCache: CacheEntry | null = null;
 
@@ -39,12 +43,18 @@ export async function fetchWalkingRoute(
   toLat: number,
   toLng: number,
 ): Promise<WalkingRouteData> {
+  const now = Date.now();
   if (
     routeCache &&
     Math.abs(routeCache.toLat - toLat) < 0.00001 &&
     Math.abs(routeCache.toLng - toLng) < 0.00001 &&
-    haversineMeters(fromLat, fromLng, routeCache.fromLat, routeCache.fromLng) <
-      15
+    (haversineMeters(
+      fromLat,
+      fromLng,
+      routeCache.fromLat,
+      routeCache.fromLng,
+    ) < ROUTE_REFETCH_DISTANCE_METERS ||
+      now - routeCache.fetchedAt < ROUTE_MIN_REFETCH_MS)
   ) {
     return {
       ...routeCache.data,
@@ -101,7 +111,7 @@ export async function fetchWalkingRoute(
           isStreetRoute: true,
         };
 
-        routeCache = { fromLat, fromLng, toLat, toLng, data };
+        routeCache = { fromLat, fromLng, toLat, toLng, fetchedAt: now, data };
         return data;
       }
     } catch {

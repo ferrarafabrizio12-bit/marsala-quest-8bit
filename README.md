@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>v1.0.0</strong> • Web App Mobile-First di Esplorazione Urbana Geolocalizzata in Stile 8-Bit
+  <strong>v1.1.0</strong> • Web App Mobile-First di Esplorazione Urbana Geolocalizzata in Stile 8-Bit
 </p>
 
 **Marsala Quest 8-Bit** è una web app interattiva in stile **NES / 8-Bit** ambientata a **Marsala (TP), Sicilia**.  
@@ -60,7 +60,8 @@ Esplora dal vivo la città dall'antico promontorio di **Capo Boeo** fino al **Ce
 
 ### 🎓 Onboarding, Feedback Privato, About Me & Modalità App
 
-- **Login con visibilità password:** pulsante occhietto integrato nella barra password sia in accesso che in registrazione.
+- **Login con visibilità password & risveglio anticipato:** pulsante occhietto integrato nella barra password, registrazione unificata tramite `username` (3–20 caratteri) e pre-risveglio silenzioso del backend in background.
+- **PWA installabile, Offline & Error Boundary:** icone PNG ottimizzate (`192×192`, `512×512`, `apple-touch-icon`), Service Worker per app-shell offline-ready, banner stato rete offline e schermata di ripristino 8-bit in caso di errori imprevisti.
 - **Tutorial interattivo per nuovi utenti:** percorso guidato in **7 step** mostrato automaticamente solo al primo accesso dei nuovi account (rivedibile in qualsiasi momento dal menu **`ℹ️`**), inclusa la guida per aggiungere la web app alla schermata Home su **iPhone (Safari)** e **Android (Chrome)**.
 - **Sezione `ℹ️` (Feedback, About Me & Versione):** modulo privato per segnalare bug, idee o apprezzamenti allo sviluppatore (con **cooldown anti-spam di 12 ore** per utente e countdown live), pagina di presentazione del progetto con link social, nota **Privacy & GPS** e versione dell'app in formato **SemVer**.
 - **Modalità Gestore / Superuser (opzionale via env):** include Inbox privata in-app per leggere e gestire i feedback, badge supremo dedicato in classifica, set/medaglia esclusivi del creatore e strumenti rapidi di test.
@@ -71,12 +72,12 @@ Esplora dal vivo la città dall'antico promontorio di **Capo Boeo** fino al **Ce
 
 L'app è configurata per la pubblicazione su web con protezioni lato server e lato client:
 
-- **HTTP Security Headers:** `helmet` sul backend Express e intestazioni dedicate in `vercel.json` (`X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` limitata a `camera=(self)` e `geolocation=(self)`).
-- **Rate Limiting (`express-rate-limit`):** limiti per IP su login (`10 / 15 min`), registrazione (`5 / ora`), API generali (`120 / min`) e proxy tasselli mappa (`180 / min`).
+- **HTTP Security Headers & Caching:** `helmet` sul backend Express e intestazioni dedicate in `vercel.json` (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` limitata a `camera=(self)` e `geolocation=(self)`), rewrite SPA e cache immutabile per gli asset statici.
+- **Rate Limiting (`express-rate-limit`):** limiti per IP su login (`10 / 15 min`), registrazione (`5 / ora`), salvataggio Card (`30 / 5 min`), feedback (`10 / 15 min`), API generali (`120 / min`) e proxy tasselli mappa (`180 / min`).
 - **CORS restrittivo:** in produzione sono autorizzate esclusivamente le origini dichiarate in `FRONTEND_URL`.
-- **Validazione payload & immagini:** limite JSON a `2 MB` e accettazione lato client solo di immagini raster Base64 (`jpeg`, `png`, `webp`) per impedire upload di file non validi o SVG malevoli.
-- **Autenticazione & DB:** password hashate con `bcryptjs`, sessioni firmate via JWT (`jsonwebtoken`), verifiche di autorizzazione server-side e query SQL interamente parametrizzate su PostgreSQL.
-- **Privacy:** la posizione GPS viene utilizzata esclusivamente a schermo aperto per navigazione e verifica sblocco dei luoghi (nessun tracciamento in background).
+- **Validazione payload & immagini:** limite JSON a `2 MB`, validazione UUID rigorosa su token JWT e parametri admin, algoritmo `HS256` esplicito e verifica server-side dei magic bytes (`JPEG`, `PNG`, `WebP`) oltre al prefisso Data URL per impedire upload non validi o SVG malevoli.
+- **Autenticazione, DB & Performance:** password hashate con `bcryptjs` (verifica a tempo costante su login), sessioni firmate via JWT (`jsonwebtoken`), transazioni atomiche per Daily Bounty e Prestigio, query leggere senza payload fotografici sui controlli di stato, classifica top 20 calcolata in SQL con cache breve e proxy OSM LRU.
+- **Privacy & Controllo Dati:** la posizione GPS viene utilizzata esclusivamente a schermo aperto per navigazione e verifica sblocco dei luoghi (nessun tracciamento in background), le foto scattate vengono ricomposte su `<canvas>` senza metadati EXIF originali e ogni giocatore può eliminare autonomamente il proprio account e tutti i dati associati dalla sezione `ℹ️`.
 
 ---
 
@@ -97,13 +98,18 @@ L'app è configurata per la pubblicazione su web con protezioni lato server e la
 ```text
 marsala-quest-8bit/
 ├── public/
-│   └── Marsala-Quest-8bit-ico.png        # Icona e logo 8-bit dell'app
+│   ├── apple-touch-icon.png              # Icona iOS Home Screen (180×180 PNG)
+│   ├── icon-192.png                      # Icona PWA standard (192×192 PNG)
+│   ├── manifest.webmanifest              # Manifest PWA installabile
+│   ├── Marsala-Quest-8bit-ico.png        # Icona principale e logo 8-bit (512×512 PNG)
+│   ├── robots.txt                        # Direttive crawler per deploy pubblico
+│   └── sw.js                             # Service Worker app-shell PWA
 ├── shared/
 │   ├── cosmetics.ts                      # Aspetto base, catalogo capi/titoli, regole Prestigio ★5 e SU
 │   ├── pois.ts                           # 20 POI di Marsala, 9 segreti, edizioni orarie e calcoli GPS
 │   └── version.ts                        # Versione centralizzata dell'app (SemVer)
 ├── server/
-│   ├── db.ts                             # Pool PostgreSQL, migrazioni automatiche e query
+│   ├── db.ts                             # Pool PostgreSQL, migrazioni automatiche, indici e query
 │   ├── index.ts                          # API REST Express, sicurezza, rate limit, auth JWT e proxy OSM
 │   └── schema.sql                        # Schema SQL completo (users, unlocks, easter_eggs, feedbacks)
 ├── src/
@@ -111,6 +117,7 @@ marsala-quest-8bit/
 │   │   ├── AuthScreen.tsx                # Login/Registrazione con occhietto password e creatore avatar live
 │   │   ├── AvatarWardrobeModal.tsx       # Schede Aspetto libero, Vestiti e Titoli
 │   │   ├── CameraCardModal.tsx           # Fotocamera, filtro 8-bit, Trading Card e condivisione
+│   │   ├── ErrorBoundary.tsx             # Gestore errori React con ripristino 8-bit
 │   │   ├── HudAndDex.tsx                 # HUD superiore, Dock inferiore, Marsala-Dex e High Scores
 │   │   ├── InfoFeedbackModal.tsx         # Feedback con timer 12h, About Me, Privacy, SemVer e Inbox SU
 │   │   ├── LilibeoMedalModal.tsx         # Generatore Medaglie (Standard, Immortale ★5 MAX, Creatore)
@@ -123,7 +130,7 @@ marsala-quest-8bit/
 │   │   ├── useEasterEggs.ts              # Konami Code e fasce orarie speciali
 │   │   └── useRealGps.ts                 # Geolocation watcher + bussola magnetica iOS/Android
 │   ├── services/
-│   │   └── api.ts                        # Client HTTP tipizzato verso il backend
+│   │   └── api.ts                        # Client HTTP tipizzato verso il backend con timeout
 │   ├── types/
 │   │   └── game.ts                       # Interfacce TypeScript del frontend
 │   ├── utils/
@@ -131,8 +138,10 @@ marsala-quest-8bit/
 │   │   ├── shareImage.ts                 # Condivisione nativa Web Share API + fallback download
 │   │   ├── sound8bit.ts                  # Sintetizzatore effetti chiptune (Web Audio API)
 │   │   └── walkingRoute.ts               # Percorso pedonale lungo le strade reali
-│   └── App.tsx                           # Orchestrazione stato globale e modali
-└── vercel.json                           # Header di sicurezza HTTP per il deploy su Vercel
+│   └── App.tsx                           # Orchestrazione stato globale, lazy loading modali e offline
+├── .env.example                          # Template variabili d'ambiente per locale/produzione
+├── render.yaml                           # Blueprint deploy backend su Render
+└── vercel.json                           # Rewrite SPA, caching e security headers per Vercel
 ```
 
 ---
@@ -164,7 +173,7 @@ npm install
 
 ### 3. Variabili d'Ambiente
 
-Crea un file `.env` nella root del progetto (e imposta le stesse variabili su **Render** per il backend e `VITE_API_URL` su **Vercel** per il frontend):
+Crea un file `.env` nella root del progetto partendo da [`.env.example`](.env.example) (e imposta le stesse variabili su **Render** tramite [`render.yaml`](render.yaml) per il backend e `VITE_API_URL` su **Vercel** per il frontend):
 
 ```env
 # Backend (Render / locale)
@@ -176,7 +185,6 @@ FRONTEND_URL=http://localhost:5173
 
 # Account Superuser opzionale (Inbox feedback, badge supremo e strumenti di test)
 SUPERUSER_USERNAME=admin
-SUPERUSER_NICKNAME=EsploratoreAdmin
 SUPERUSER_PASSWORD=inserisci-password-sicura
 
 # Frontend (Vercel / locale)

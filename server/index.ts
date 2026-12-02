@@ -12,20 +12,24 @@ import {
   addEasterEgg,
   claimDailyBountyReward,
   clearAllEasterEggs,
+  closePool,
   createFeedback,
   createUser,
   deleteAllUnlocks,
   deleteFeedback,
   deleteUnlock,
+  deleteUserAccount,
   ensureSuperuser,
   findUserById,
   findUserByUsername,
   getAllFeedbacks,
   getLeaderboardRows,
   getUserEasterEggs,
+  getUserUnlockSummaries,
   getUserUnlocks,
   initDb,
   markOnboardingCompleted,
+  pingDb,
   removeEasterEgg,
   setAllEasterEggs,
   setFeedbackRead,
@@ -69,6 +73,14 @@ const MAX_PHOTO_DATA_URL_LENGTH = 1_800_000;
 const SAFE_RASTER_DATA_URL_REGEX =
   /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/;
+const UUID_REGEX =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const DUMMY_BCRYPT_HASH = bcrypt.hashSync(crypto.randomUUID(), 10);
+
+let leaderboardCache: { data: unknown[]; expiresAt: number } | null = null;
+function invalidateLeaderboardCache(): void {
+  leaderboardCache = null;
+}
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
@@ -155,6 +167,26 @@ const tileLimiter = rateLimit({
   message: { error: "Troppe richieste mappa. Riprova tra un minuto." },
 });
 
+const unlockLimiter = rateLimit({
+  windowMs: 5 * 60 * 1000,
+  limit: 30,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    error: "Troppi salvataggi Card ravvicinati. Attendi qualche minuto.",
+  },
+});
+
+const feedbackLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 10,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    error: "Troppe richieste feedback ravvicinate. Riprova tra qualche minuto.",
+  },
+});
+
 app.use("/api", apiLimiter);
 
 interface AuthRequest extends Request {
@@ -173,7 +205,15 @@ function authMiddleware(
   }
   const token = header.slice(7);
   try {
-    const decoded = jwt.verify(token, JWT_SECRET) as { userId: string };
+    const decoded = jwt.verify(token, JWT_SECRET, {
+      algorithms: ["HS256"],
+    }) as { userId?: unknown };
+    if (typeof decoded.userId !== "string" || !UUID_REGEX.test(decoded.userId)) {
+      res
+        .status(401)
+        .json({ error: "Sessione non valida. Effettua di nuovo il login." });
+      return;
+    }
     req.userId = decoded.userId;
     next();
   } catch {
@@ -184,12 +224,43 @@ function authMiddleware(
 }
 
 function isValidClientPhotoDataUrl(raw: unknown): raw is string {
-  return (
-    typeof raw === "string" &&
-    raw.length > 0 &&
-    raw.length <= MAX_PHOTO_DATA_URL_LENGTH &&
-    SAFE_RASTER_DATA_URL_REGEX.test(raw)
+  if (
+    typeof raw !== "string" ||
+    raw.length === 0 ||
+    raw.length > MAX_PHOTO_DATA_URL_LENGTH ||
+    !SAFE_RASTER_DATA_URL_REGEX.test(raw)
+  ) {
+    return false;
+  }
+
+  const commaIdx = raw.indexOf(",");
+  if (commaIdx < 0) return false;
+  const headerChunk = Buffer.from(
+    raw.slice(commaIdx + 1, commaIdx + 25),
+    "base64",
   );
+  if (headerChunk.length < 12) return false;
+
+  const isJpeg =
+    headerChunk[0] === 0xff &&
+    headerChunk[1] === 0xd8 &&
+    headerChunk[2] === 0xff;
+  const isPng =
+    headerChunk[0] === 0x89 &&
+    headerChunk[1] === 0x50 &&
+    headerChunk[2] === 0x4e &&
+    headerChunk[3] === 0x47;
+  const isWebp =
+    headerChunk[0] === 0x52 &&
+    headerChunk[1] === 0x49 &&
+    headerChunk[2] === 0x46 &&
+    headerChunk[3] === 0x46 &&
+    headerChunk[8] === 0x57 &&
+    headerChunk[9] === 0x45 &&
+    headerChunk[10] === 0x42 &&
+    headerChunk[11] === 0x50;
+
+  return isJpeg || isPng || isWebp;
 }
 
 function computeEggXp(easterEggs: string[]): number {
@@ -363,6 +434,9 @@ app.get(
     const key = `osm-v4:${z}/${x}/${y}`;
     const cached = tileCache.get(key);
     if (cached) {
+      // LRU: sposta il tassello appena letto in fondo alla Map
+      tileCache.delete(key);
+      tileCache.set(key, cached);
       setTileHeaders(res, cached.contentType);
       res.send(cached.buf);
       return;
@@ -379,7 +453,7 @@ app.get(
     for (const url of sources) {
       try {
         const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 7000);
+        const timer = setTimeout(() => controller.abort(), 3500);
         const upstream = await fetch(url, {
           signal: controller.signal,
           headers: {
@@ -416,12 +490,23 @@ app.get(
   },
 );
 
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
-    status: "ok",
-    service: "marsala-quest-8bit-api",
-    version: APP_VERSION,
-  });
+app.get("/api/health", async (_req: Request, res: Response) => {
+  try {
+    await pingDb();
+    res.json({
+      status: "ok",
+      db: "ok",
+      service: "marsala-quest-8bit-api",
+      version: APP_VERSION,
+    });
+  } catch {
+    res.status(503).json({
+      status: "degraded",
+      db: "error",
+      service: "marsala-quest-8bit-api",
+      version: APP_VERSION,
+    });
+  }
 });
 
 app.post(
@@ -489,8 +574,10 @@ app.post(
         passwordHash,
         avatar: initialAvatar,
       });
+      invalidateLeaderboardCache();
 
       const token = jwt.sign({ userId: user.id }, JWT_SECRET, {
+        algorithm: "HS256",
         expiresIn: "30d",
       });
       res.status(201).json({
@@ -498,6 +585,17 @@ app.post(
         user: serializeUser(user),
       });
     } catch (err) {
+      if (
+        typeof err === "object" &&
+        err !== null &&
+        "code" in err &&
+        (err as { code?: string }).code === "23505"
+      ) {
+        res
+          .status(409)
+          .json({ error: "Username già scelto da un altro player." });
+        return;
+      }
       console.error("[REGISTER ERROR]", err);
       res
         .status(500)
@@ -517,17 +615,31 @@ app.post(
       };
       const cleanUser = (username || "").trim();
 
-      const user = await findUserByUsername(cleanUser);
       if (
-        !user ||
+        !cleanUser ||
+        cleanUser.length > 20 ||
         !password ||
-        !(await bcrypt.compare(password, user.passwordHash))
+        password.length > 100
       ) {
         res.status(401).json({ error: "Username o password non validi." });
         return;
       }
 
+      const user = await findUserByUsername(cleanUser);
+      if (!user) {
+        await bcrypt.compare(password, DUMMY_BCRYPT_HASH);
+        res.status(401).json({ error: "Username o password non validi." });
+        return;
+      }
+
+      const validPassword = await bcrypt.compare(password, user.passwordHash);
+      if (!validPassword) {
+        res.status(401).json({ error: "Username o password non validi." });
+        return;
+      }
+
       const token = jwt.sign({ userId: user.id }, JWT_SECRET, {
+        algorithm: "HS256",
         expiresIn: "30d",
       });
       res.json({
@@ -595,14 +707,14 @@ app.patch(
       }
 
       const candidate = sanitizeAvatarConfig(req.body);
-      const [unlocks, easterEggs] = await Promise.all([
-        getUserUnlocks(req.userId!),
+      const [unlockSummaries, easterEggs] = await Promise.all([
+        getUserUnlockSummaries(req.userId!),
         getUserEasterEggs(req.userId!),
       ]);
 
       const unlockedSet = new Set(
         getUnlockedCosmeticIds(
-          Object.keys(unlocks).length,
+          Object.keys(unlockSummaries).length,
           easterEggs,
           user.prestige,
           user.superuserOverrides,
@@ -625,6 +737,7 @@ app.patch(
       }
 
       await updateUserAvatar(req.userId!, candidate);
+      invalidateLeaderboardCache();
       res.json({ avatar: candidate });
     } catch (err) {
       console.error("[UPDATE AVATAR ERROR]", err);
@@ -651,14 +764,16 @@ app.patch(
       );
       const titleDef = getTitleById(titleId);
 
-      const [unlocks, easterEggs] = await Promise.all([
-        getUserUnlocks(user.id),
+      const [unlockSummaries, easterEggs] = await Promise.all([
+        getUserUnlockSummaries(user.id),
         getUserEasterEggs(user.id),
       ]);
 
-      const editionsOwned = Object.values(unlocks).map((u) => u.edition);
+      const editionsOwned = Object.values(unlockSummaries).map(
+        (u) => u.edition,
+      );
       const allowed = isTitleUnlocked(titleDef, {
-        unlockedCardsCount: Object.keys(unlocks).length,
+        unlockedCardsCount: Object.keys(unlockSummaries).length,
         easterEggs,
         prestige: user.prestige,
         bountyStreak: user.bountyStreak,
@@ -675,6 +790,7 @@ app.patch(
       }
 
       await updateUserTitle(user.id, titleDef.id);
+      invalidateLeaderboardCache();
       res.json({ title: titleDef.id });
     } catch (err) {
       console.error("[UPDATE TITLE ERROR]", err);
@@ -716,10 +832,51 @@ app.patch(
       }
 
       const fresh = (await findUserById(user.id))!;
+      invalidateLeaderboardCache();
       res.json({ user: serializeUser(fresh) });
     } catch (err) {
       console.error("[SUPERUSER OVERRIDES ERROR]", err);
       res.status(500).json({ error: "Errore salvataggio override Superuser." });
+    }
+  },
+);
+
+app.delete(
+  "/api/auth/account",
+  authMiddleware,
+  async (req: AuthRequest, res: Response) => {
+    try {
+      const user = await findUserById(req.userId!);
+      if (!user) {
+        res.status(404).json({ error: "Utente non trovato." });
+        return;
+      }
+      if (user.isSuperuser) {
+        res.status(403).json({
+          error:
+            "L'account Superuser gestito da ambiente non può essere eliminato qui.",
+        });
+        return;
+      }
+
+      const { password } = req.body as { password?: string };
+      if (
+        !password ||
+        password.length > 100 ||
+        !(await bcrypt.compare(password, user.passwordHash))
+      ) {
+        res.status(401).json({ error: "Password non corretta." });
+        return;
+      }
+
+      await deleteUserAccount(user.id);
+      invalidateLeaderboardCache();
+      res.json({ ok: true });
+    } catch (err) {
+      console.error("[DELETE ACCOUNT ERROR]", err);
+      res
+        .status(500)
+        .json({ error: "Errore durante l’eliminazione dell’account." });
     }
   },
 );
@@ -742,10 +899,10 @@ app.post(
         return;
       }
 
-      const unlocks = await getUserUnlocks(user.id);
+      const unlockSummaries = await getUserUnlockSummaries(user.id);
       if (
         !user.isSuperuser &&
-        Object.keys(unlocks).length < MARSALA_POIS.length
+        Object.keys(unlockSummaries).length < MARSALA_POIS.length
       ) {
         res.status(403).json({
           error: `Devi prima completare tutti i ${MARSALA_POIS.length} luoghi di Marsala per attivare il Prestigio!`,
@@ -755,6 +912,7 @@ app.post(
 
       const updatedUser = await activateUserPrestige(user.id);
       const easterEggs = await getUserEasterEggs(user.id);
+      invalidateLeaderboardCache();
 
       res.json({
         user: serializeUser(updatedUser),
@@ -778,6 +936,7 @@ app.post(
 app.post(
   "/api/progress/unlock",
   authMiddleware,
+  unlockLimiter,
   async (req: AuthRequest, res: Response) => {
     try {
       const user = await findUserById(req.userId!);
@@ -843,8 +1002,8 @@ app.post(
         ? photoDataUrl
         : buildSvgFallbackCard(poi, user.username, user.prestige > 0);
 
-      const existingUnlocks = await getUserUnlocks(user.id);
-      const prevUnlock = existingUnlocks[poi.id];
+      const existingSummaries = await getUserUnlockSummaries(user.id);
+      const prevUnlock = existingSummaries[poi.id];
 
       const serverEdition = getCurrentCardEdition(requestedEdition);
       const edition: CardEdition = serverEdition;
@@ -866,7 +1025,7 @@ app.post(
         photoDataUrl: effectivePhoto,
         lat: effectiveLat,
         lng: effectiveLng,
-        accuracy: Math.round(accuracy || 0),
+        accuracy: Number.isFinite(accuracy) ? Math.round(accuracy!) : 0,
         xpEarned: earnedXp,
         isHolo,
         edition,
@@ -891,7 +1050,15 @@ app.post(
         );
       }
 
-      const unlocks = await getUserUnlocks(user.id);
+      const nextSummaries = {
+        ...existingSummaries,
+        [poi.id]: {
+          poiId: unlock.poiId,
+          xpEarned: unlock.xpEarned,
+          isHolo: unlock.isHolo,
+          edition: unlock.edition,
+        },
+      };
       const newlyUnlockedEggs: string[] = [];
 
       const wineries = [
@@ -899,7 +1066,7 @@ app.post(
         "cantine-pellegrino",
         "cantine-donnafugata",
       ];
-      if (wineries.every((id) => Boolean(unlocks[id]))) {
+      if (wineries.every((id) => Boolean(nextSummaries[id]))) {
         const added = await addEasterEgg(user.id, "woodhouse-1773");
         if (added) newlyUnlockedEggs.push("woodhouse-1773");
       }
@@ -907,7 +1074,7 @@ app.post(
       const centroIds = MARSALA_POIS.filter(
         (p) => p.category === "CENTRO_STORICO",
       ).map((p) => p.id);
-      if (centroIds.every((id) => Boolean(unlocks[id]))) {
+      if (centroIds.every((id) => Boolean(nextSummaries[id]))) {
         const added = await addEasterEgg(user.id, "custode-cassaro");
         if (added) newlyUnlockedEggs.push("custode-cassaro");
       }
@@ -917,6 +1084,7 @@ app.post(
         findUserById(user.id),
       ]);
       const currentUser = freshUser || user;
+      invalidateLeaderboardCache();
 
       res.json({
         unlock,
@@ -927,7 +1095,11 @@ app.post(
         bountyClaimedNow: bountyResult.claimedNow,
         bountyXpAwarded: bountyResult.bountyXpAwarded,
         dailyBounty: buildDailyBounty(currentUser),
-        totalXp: computeTotalXp(unlocks, easterEggs, currentUser.bonusXp),
+        totalXp: computeTotalXp(
+          nextSummaries,
+          easterEggs,
+          currentUser.bonusXp,
+        ),
       });
     } catch (err) {
       console.error("[UNLOCK ERROR]", err);
@@ -949,7 +1121,7 @@ app.post(
         return;
       }
 
-      const existing = await getUserUnlocks(user.id);
+      const existing = await getUserUnlockSummaries(user.id);
       const isHolo = user.prestige > 0;
 
       for (const poi of MARSALA_POIS) {
@@ -974,6 +1146,7 @@ app.post(
         getUserUnlocks(user.id),
         getUserEasterEggs(user.id),
       ]);
+      invalidateLeaderboardCache();
 
       res.json({
         user: serializeUser(user),
@@ -1011,6 +1184,7 @@ app.post(
         getUserUnlocks(user.id),
         getUserEasterEggs(user.id),
       ]);
+      invalidateLeaderboardCache();
 
       res.json({
         user: serializeUser(user),
@@ -1045,15 +1219,16 @@ app.post(
       }
 
       const isNew = await addEasterEgg(user.id, egg.id);
-      const [unlocks, easterEggs] = await Promise.all([
-        getUserUnlocks(user.id),
+      const [unlockSummaries, easterEggs] = await Promise.all([
+        getUserUnlockSummaries(user.id),
         getUserEasterEggs(user.id),
       ]);
+      if (isNew) invalidateLeaderboardCache();
       res.json({
         isNew,
         egg,
         easterEggs,
-        totalXp: computeTotalXp(unlocks, easterEggs, user.bonusXp),
+        totalXp: computeTotalXp(unlockSummaries, easterEggs, user.bonusXp),
       });
     } catch (err) {
       console.error("[EASTER EGG ERROR]", err);
@@ -1091,14 +1266,15 @@ app.post(
         await removeEasterEgg(user.id, eggId);
       }
 
-      const [unlocks, easterEggs] = await Promise.all([
-        getUserUnlocks(user.id),
+      const [unlockSummaries, easterEggs] = await Promise.all([
+        getUserUnlockSummaries(user.id),
         getUserEasterEggs(user.id),
       ]);
+      invalidateLeaderboardCache();
 
       res.json({
         easterEggs,
-        totalXp: computeTotalXp(unlocks, easterEggs, user.bonusXp),
+        totalXp: computeTotalXp(unlockSummaries, easterEggs, user.bonusXp),
       });
     } catch (err) {
       console.error("[ADMIN EASTER EGG ERROR]", err);
@@ -1131,6 +1307,7 @@ app.get(
 app.post(
   "/api/feedback",
   authMiddleware,
+  feedbackLimiter,
   async (req: AuthRequest, res: Response) => {
     try {
       const user = await findUserById(req.userId!);
@@ -1228,6 +1405,10 @@ app.patch(
         return;
       }
       const feedbackId = String(req.params.id || "");
+      if (!UUID_REGEX.test(feedbackId)) {
+        res.status(400).json({ error: "ID feedback non valido." });
+        return;
+      }
       const isRead = Boolean((req.body as { isRead?: boolean }).isRead);
       await setFeedbackRead(feedbackId, isRead);
       res.json({ ok: true });
@@ -1249,6 +1430,10 @@ app.delete(
         return;
       }
       const feedbackId = String(req.params.id || "");
+      if (!UUID_REGEX.test(feedbackId)) {
+        res.status(400).json({ error: "ID feedback non valido." });
+        return;
+      }
       await deleteFeedback(feedbackId);
       res.json({ ok: true });
     } catch (err) {
@@ -1263,28 +1448,27 @@ app.get(
   authMiddleware,
   async (_req: AuthRequest, res: Response) => {
     try {
-      const rows = await getLeaderboardRows();
-      const leaderboard = rows
-        .map((r) => ({
-          username: r.username,
-          avatar: r.avatar,
-          title: r.title,
-          prestige: r.prestige,
-          bountyStreak: r.bountyStreak,
-          isSuperuser: r.isSuperuser,
-          unlockedCount: r.unlockedCount,
-          percent: Math.round((r.unlockedCount / MARSALA_POIS.length) * 100),
-          easterEggCount: r.easterEggs.length,
-          totalXp: r.bonusXp + r.poiXp + computeEggXp(r.easterEggs),
-        }))
-        .sort(
-          (a, b) =>
-            b.totalXp - a.totalXp ||
-            b.prestige - a.prestige ||
-            b.unlockedCount - a.unlockedCount,
-        )
-        .slice(0, 20);
+      const now = Date.now();
+      if (leaderboardCache && leaderboardCache.expiresAt > now) {
+        res.json({ leaderboard: leaderboardCache.data });
+        return;
+      }
 
+      const rows = await getLeaderboardRows(20);
+      const leaderboard = rows.map((r) => ({
+        username: r.username,
+        avatar: r.avatar,
+        title: r.title,
+        prestige: r.prestige,
+        bountyStreak: r.bountyStreak,
+        isSuperuser: r.isSuperuser,
+        unlockedCount: r.unlockedCount,
+        percent: Math.round((r.unlockedCount / MARSALA_POIS.length) * 100),
+        easterEggCount: r.easterEggCount,
+        totalXp: r.totalXp,
+      }));
+
+      leaderboardCache = { data: leaderboard, expiresAt: now + 15_000 };
       res.json({ leaderboard });
     } catch (err) {
       console.error("[LEADERBOARD ERROR]", err);
@@ -1334,11 +1518,24 @@ initDb()
       );
     }
 
-    app.listen(PORT, () => {
+    const server = app.listen(PORT, () => {
       console.log(
         `[MARSALA QUEST 8-BIT API v${APP_VERSION}] Attiva su porta ${PORT} (PostgreSQL OK)`,
       );
     });
+
+    const shutdown = (signal: string) => {
+      console.log(`[MARSALA QUEST 8-BIT API] Ricevuto ${signal}, chiusura...`);
+      server.close(() => {
+        void closePool()
+          .then(() => process.exit(0))
+          .catch(() => process.exit(1));
+      });
+      setTimeout(() => process.exit(1), 8000).unref();
+    };
+
+    process.on("SIGTERM", () => shutdown("SIGTERM"));
+    process.on("SIGINT", () => shutdown("SIGINT"));
   })
   .catch((err) => {
     console.error("[FATAL] Errore connessione PostgreSQL:", err);
