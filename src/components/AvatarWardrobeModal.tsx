@@ -27,7 +27,7 @@ import { PixelAvatar } from "./PixelAvatar";
 interface AvatarWardrobeModalProps {
   avatar: AvatarConfig;
   titleId: string;
-  nickname: string;
+  username: string;
   isSuperuser?: boolean;
   superuserOverrides?: SuperuserOverrides;
   unlockedCardsCount: number;
@@ -55,7 +55,7 @@ const SLOTS: { id: CosmeticSlot; label: string }[] = [
 export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
   avatar,
   titleId,
-  nickname,
+  username,
   isSuperuser = false,
   superuserOverrides,
   unlockedCardsCount,
@@ -267,7 +267,7 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
           </button>
         </div>
 
-        {/* Anteprima Avatar + Nickname + Titolo */}
+        {/* Anteprima Avatar + Username + Titolo */}
         <div className="bg-[#090d18] border-[3px] border-[#4cc9f0] p-3 mb-2.5 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
             <div className="w-16 h-20 bg-[#141b33] border-2 border-[#ffd166] flex items-center justify-center shrink-0">
@@ -276,7 +276,7 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <p className="font-pixel text-[10px] text-white truncate">
-                  {nickname}
+                  {username}
                 </p>
                 {isSuperuser && (
                   <span className="bg-[#9f1239] border border-[#ffd166] px-1 font-pixel text-[6px] text-[#ffd166] shrink-0">

@@ -11,7 +11,7 @@ import { shareOrSaveDataUrl } from "../utils/shareImage";
 import { sound8bit } from "../utils/sound8bit";
 
 interface LilibeoMedalModalProps {
-  nickname: string;
+  username: string;
   totalXp: number;
   easterEggCount: number;
   prestige: number;
@@ -126,7 +126,7 @@ function drawPixelDiamond(
 }
 
 export const LilibeoMedalModal: React.FC<LilibeoMedalModalProps> = ({
-  nickname,
+  username,
   totalXp,
   easterEggCount,
   prestige,
@@ -489,12 +489,12 @@ export const LilibeoMedalModal: React.FC<LilibeoMedalModalProps> = ({
       ctx.textAlign = "left";
       ctx.fillStyle = "#ffffff";
       ctx.font = "bold 40px monospace";
-      const nickBadge = isCreator
-        ? `${nickname} ⚡SU`
+      const userBadge = isCreator
+        ? `${username} ⚡SU`
         : prestige > 0
-          ? `${nickname} ★P${prestige}`
-          : nickname;
-      ctx.fillText(nickBadge, cardX + 216, cardY + 86);
+          ? `${username} ★P${prestige}`
+          : username;
+      ctx.fillText(userBadge, cardX + 216, cardY + 86);
 
       ctx.fillStyle = isCreator
         ? "#ff4d6d"
@@ -544,7 +544,7 @@ export const LilibeoMedalModal: React.FC<LilibeoMedalModalProps> = ({
     };
   }, [
     variant,
-    nickname,
+    username,
     totalXp,
     easterEggCount,
     prestige,
@@ -567,7 +567,7 @@ export const LilibeoMedalModal: React.FC<LilibeoMedalModalProps> = ({
             : "Medaglia di Lilibeo";
       await shareOrSaveDataUrl(
         medalUrl,
-        `marsala-medaglia-${variant}-${nickname}.png`,
+        `marsala-medaglia-${variant}-${username}.png`,
         `Marsala Quest 8-Bit • ${label}`,
         `Ho ottenuto la ${label} (${totalXp} XP) su Marsala Quest 8-Bit!`,
       );

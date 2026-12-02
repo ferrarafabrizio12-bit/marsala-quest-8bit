@@ -85,7 +85,7 @@ export const HudBar: React.FC<HudBarProps> = ({
             <div className="min-w-0">
               <div className="flex items-center gap-1.5">
                 <span className="font-pixel text-[9px] sm:text-[11px] text-[#ffd166] truncate">
-                  {user.nickname}
+                  {user.username}
                 </span>
                 {user.isSuperuser && (
                   <span className="bg-[#9f1239] border border-[#ffd166] px-1 font-pixel text-[7px] text-[#ffd166] shrink-0">
@@ -882,13 +882,13 @@ export const DexModal: React.FC<DexModalProps> = ({
 
 interface LeaderboardModalProps {
   entries: LeaderboardEntry[];
-  currentNickname: string;
+  currentUsername: string;
   onClose: () => void;
 }
 
 export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   entries,
-  currentNickname,
+  currentUsername,
   onClose,
 }) => (
   <div className="fixed inset-0 z-[1000] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
@@ -911,7 +911,8 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
             e.prestige,
             e.unlockedCount,
           );
-          const isMe = e.nickname === currentNickname;
+          const isMe =
+            e.username.toLowerCase() === currentUsername.toLowerCase();
 
           const rowStyle = e.isSuperuser
             ? "border-[#ff0054] bg-[#2a0a18]"
@@ -923,7 +924,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
 
           return (
             <div
-              key={e.nickname}
+              key={e.username}
               className={`flex items-center justify-between p-2 border-[3px] text-xl gap-2 ${rowStyle}`}
             >
               <div className="flex items-center gap-2 min-w-0">
@@ -940,7 +941,7 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="font-bold truncate leading-none">
-                      {e.nickname}
+                      {e.username}
                     </span>
                     {e.isSuperuser ? (
                       <span className="bg-[#9f1239] border border-[#ffd166] px-1.5 py-0.5 font-pixel text-[6px] text-[#ffd166] shrink-0">

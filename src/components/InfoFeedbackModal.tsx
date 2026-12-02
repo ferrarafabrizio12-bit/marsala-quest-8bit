@@ -4,7 +4,6 @@ import { api } from "../services/api";
 import type { FeedbackCategory, FeedbackItem } from "../types/game";
 import { sound8bit } from "../utils/sound8bit";
 
-// >>> INSERISCI QUI I TUOI LINK SOCIAL REALI <<<
 const INSTAGRAM_URL = "https://www.instagram.com/_fabrif_/";
 const GITHUB_URL = "https://github.com/ferrarafabrizio12-bit";
 
@@ -48,7 +47,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
 }) => {
   const [tab, setTab] = useState<"feedback" | "about" | "inbox">("feedback");
 
-  // Stato form invio feedback + cooldown 12h
   const [category, setCategory] = useState<FeedbackCategory>("suggerimento");
   const [message, setMessage] = useState("");
   const [sending, setSending] = useState(false);
@@ -58,7 +56,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   const [cooldownEndMs, setCooldownEndMs] = useState<number | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
-  // Stato inbox privata (solo Superuser)
   const [inbox, setInbox] = useState<FeedbackItem[]>([]);
   const [loadingInbox, setLoadingInbox] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -265,7 +262,7 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
           </button>
         </div>
 
-        {/* TAB 1: INVIO FEEDBACK (privato verso l'autore + timer 12h + versione app in basso) */}
+        {/* TAB 1: INVIO FEEDBACK */}
         {tab === "feedback" && (
           <form
             onSubmit={(e) => void handleSubmitFeedback(e)}
@@ -376,7 +373,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
                     : "📨 INVIA FEEDBACK"}
             </button>
 
-            {/* Riferimento Versione App (SemVer) in basso nella sezione Feedback */}
             <div className="pt-2.5 mt-1 border-t-2 border-[#2e3d6b] flex items-center justify-between gap-2 text-slate-400">
               <span className="font-pixel text-[7px] text-[#94a3b8]">
                 MARSALA QUEST 8-BIT
@@ -422,7 +418,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
               </p>
             </div>
 
-            {/* Nota Privacy & GPS */}
             <div className="bg-[#090d18] border-2 border-[#2e3d6b] p-2.5 text-left">
               <p className="font-pixel text-[7px] text-[#4cc9f0] mb-1">
                 🔒 PRIVACY &amp; GPS
@@ -435,7 +430,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
               </p>
             </div>
 
-            {/* Pulsanti Social Instagram & GitHub */}
             <div className="grid grid-cols-2 gap-2">
               <a
                 href={INSTAGRAM_URL}
@@ -459,7 +453,6 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
               </a>
             </div>
 
-            {/* Pulsante per rivedere il tutorial in qualsiasi momento */}
             <button
               type="button"
               onClick={() => {
@@ -528,7 +521,7 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
                             {item.category.toUpperCase()}
                           </span>
                           <span className="font-pixel text-[8px] text-[#ffd166] truncate">
-                            {item.nickname}
+                            {item.username}
                           </span>
                         </div>
                         <span className="text-sm text-[#94a3b8] shrink-0">

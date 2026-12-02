@@ -356,8 +356,8 @@ export const TravelPostcardModal: React.FC<TravelPostcardModalProps> = ({
       ctx.font = "bold 42px monospace";
       ctx.fillText(
         user.prestige > 0
-          ? `${user.nickname} ★P${user.prestige}`
-          : user.nickname,
+          ? `${user.username} ★P${user.prestige}`
+          : user.username,
         292,
         292,
       );
@@ -493,7 +493,7 @@ export const TravelPostcardModal: React.FC<TravelPostcardModalProps> = ({
     try {
       await shareOrSaveDataUrl(
         postcardUrl,
-        `marsala-cartolina-${user.nickname}.png`,
+        `marsala-cartolina-${user.username}.png`,
         "Marsala Quest 8-Bit",
         `Ho illuminato il ${percent}% di Marsala (${totalXp} XP) su Marsala Quest 8-Bit!`,
       );

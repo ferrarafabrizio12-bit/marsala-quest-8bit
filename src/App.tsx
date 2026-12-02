@@ -168,7 +168,6 @@ export default function App() {
     else setBooting(false);
   }, [loadProgress]);
 
-  // Apri automaticamente Benvenuto + Tutorial SOLO per i nuovi utenti (onboardingCompleted === false)
   useEffect(() => {
     if (user && user.onboardingCompleted === false) {
       setShowTutorial(true);
@@ -837,7 +836,7 @@ export default function App() {
             </h3>
             <p className="text-2xl text-[#f4f1de] mb-4 leading-snug">
               &laquo;Chi percorre Capo Boeo fino alle acque rosa dello Stagnone
-              risveglierà tutti i colori di Lilibeo, {user.nickname}.&raquo;
+              risveglierà tutti i colori di Lilibeo, {user.username}.&raquo;
             </p>
             <button
               onClick={() => {
@@ -906,7 +905,7 @@ export default function App() {
       {selectedPoi && (
         <CameraCardModal
           poi={selectedPoi}
-          nickname={user.nickname}
+          username={user.username}
           isSuperuser={Boolean(user.isSuperuser)}
           prestige={user.prestige}
           theme={theme}
@@ -935,7 +934,7 @@ export default function App() {
         <AvatarWardrobeModal
           avatar={user.avatar}
           titleId={user.title}
-          nickname={user.nickname}
+          username={user.username}
           isSuperuser={Boolean(user.isSuperuser)}
           superuserOverrides={user.superuserOverrides}
           unlockedCardsCount={unlockedCount}
@@ -1000,7 +999,7 @@ export default function App() {
       {showLeaderboard && (
         <LeaderboardModal
           entries={leaderboard}
-          currentNickname={user.nickname}
+          currentUsername={user.username}
           onClose={() => {
             sound8bit.back();
             setShowLeaderboard(false);
@@ -1010,7 +1009,7 @@ export default function App() {
 
       {showMedal && (
         <LilibeoMedalModal
-          nickname={user.nickname}
+          username={user.username}
           totalXp={totalXp}
           easterEggCount={easterEggs.length}
           prestige={user.prestige}
@@ -1038,7 +1037,7 @@ export default function App() {
 
       {showTutorial && (
         <OnboardingTutorialModal
-          nickname={user.nickname}
+          username={user.username}
           onFinish={handleFinishTutorial}
         />
       )}

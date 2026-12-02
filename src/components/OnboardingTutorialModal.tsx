@@ -2,7 +2,7 @@ import React, { useState } from "react";
 import { sound8bit } from "../utils/sound8bit";
 
 interface OnboardingTutorialModalProps {
-  nickname: string;
+  username: string;
   onFinish: () => Promise<void> | void;
 }
 
@@ -111,7 +111,7 @@ const STEPS: TutorialStep[] = [
 
 export const OnboardingTutorialModal: React.FC<
   OnboardingTutorialModalProps
-> = ({ nickname, onFinish }) => {
+> = ({ username, onFinish }) => {
   const [stepIdx, setStepIdx] = useState(0);
   const [finishing, setFinishing] = useState(false);
 
@@ -139,7 +139,7 @@ export const OnboardingTutorialModal: React.FC<
             className="font-pixel text-[8px]"
             style={{ color: current.accentColor }}
           >
-            {isFirst ? `CIAO ${nickname.toUpperCase()}!` : current.badge}
+            {isFirst ? `CIAO ${username.toUpperCase()}!` : current.badge}
           </span>
           <button
             type="button"

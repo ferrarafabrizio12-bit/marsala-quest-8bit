@@ -1,10 +1,23 @@
 import type { AvatarConfig, SuperuserOverrides } from "../../shared/cosmetics";
 import type { CardEdition } from "../../shared/pois";
 
+export type RetroTheme = "default" | "gameboy" | "sunset" | "night";
+
+export type FeedbackCategory = "suggerimento" | "bug" | "apprezzamento";
+
+export interface FeedbackItem {
+  id: string;
+  userId: string;
+  username: string;
+  category: FeedbackCategory;
+  message: string;
+  isRead: boolean;
+  createdAt: string;
+}
+
 export interface UserProfile {
   id: string;
   username: string;
-  nickname: string;
   avatar: AvatarConfig;
   title: string;
   prestige: number;
@@ -18,13 +31,13 @@ export interface UserProfile {
 export interface UnlockData {
   poiId: string;
   photoDataUrl: string;
-  unlockedAt: string;
   lat: number;
   lng: number;
   accuracy: number;
   xpEarned: number;
   isHolo: boolean;
   edition: CardEdition;
+  unlockedAt: string;
 }
 
 export interface DailyBountyInfo {
@@ -35,28 +48,14 @@ export interface DailyBountyInfo {
 }
 
 export interface LeaderboardEntry {
-  nickname: string;
+  username: string;
   avatar: AvatarConfig;
   title: string;
   prestige: number;
   bountyStreak: number;
-  isSuperuser: boolean;
+  isSuperuser?: boolean;
   unlockedCount: number;
   percent: number;
   easterEggCount: number;
   totalXp: number;
 }
-
-export type FeedbackCategory = "suggerimento" | "bug" | "apprezzamento";
-
-export interface FeedbackItem {
-  id: string;
-  userId: string;
-  nickname: string;
-  category: FeedbackCategory;
-  message: string;
-  isRead: boolean;
-  createdAt: string;
-}
-
-export type RetroTheme = "default" | "gameboy" | "sunset" | "night";

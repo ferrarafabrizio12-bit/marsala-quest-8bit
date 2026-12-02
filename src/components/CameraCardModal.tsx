@@ -13,7 +13,7 @@ import { sound8bit } from "../utils/sound8bit";
 
 interface CameraCardModalProps {
   poi: PoiDefinition;
-  nickname: string;
+  username: string;
   isSuperuser?: boolean;
   prestige: number;
   theme: RetroTheme;
@@ -65,7 +65,7 @@ function renderCardCanvas(params: {
   sourceImage: HTMLImageElement | null;
   pixelFilter: boolean;
   poi: PoiDefinition;
-  nickname: string;
+  username: string;
   lat: number;
   lng: number;
   isHoloCard: boolean;
@@ -79,7 +79,7 @@ function renderCardCanvas(params: {
     sourceImage,
     pixelFilter,
     poi,
-    nickname,
+    username,
     lat,
     lng,
     isHoloCard,
@@ -287,7 +287,7 @@ function renderCardCanvas(params: {
   // Metadati certificati GPS
   ctx.fillStyle = "#e2e8f0";
   ctx.font = "17px monospace";
-  ctx.fillText(`PLAYER: ${nickname}`, 34, 680);
+  ctx.fillText(`PLAYER: ${username}`, 34, 680);
 
   ctx.fillText(`GPS: ${lat.toFixed(5)}, ${lng.toFixed(5)}`, 34, 706);
 
@@ -307,7 +307,7 @@ function renderCardCanvas(params: {
 
 export const CameraCardModal: React.FC<CameraCardModalProps> = ({
   poi,
-  nickname,
+  username,
   isSuperuser = false,
   prestige,
   theme,
@@ -367,7 +367,7 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
         sourceImage,
         pixelFilter,
         poi,
-        nickname,
+        username,
         lat: gps.lat ?? poi.lat,
         lng: gps.lng ?? poi.lng,
         isHoloCard,
@@ -380,7 +380,7 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
     [
       pixelFilter,
       poi,
-      nickname,
+      username,
       gps.lat,
       gps.lng,
       isHoloCard,

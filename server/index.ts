@@ -25,7 +25,6 @@ import {
   getUserEasterEggs,
   getUserUnlocks,
   initDb,
-  isNicknameTaken,
   markOnboardingCompleted,
   removeEasterEgg,
   setAllEasterEggs,
@@ -33,7 +32,6 @@ import {
   touchUserLastFeedback,
   updateSuperuserOverrides,
   updateUserAvatar,
-  updateUserNickname,
   updateUserTitle,
   upsertUnlock,
   type UserRecord,
@@ -70,7 +68,7 @@ const FEEDBACK_COOLDOWN_MS = 12 * 60 * 60 * 1000;
 const MAX_PHOTO_DATA_URL_LENGTH = 1_800_000;
 const SAFE_RASTER_DATA_URL_REGEX =
   /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
-const USERNAME_REGEX = /^[a-z0-9._-]+$/;
+const USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/;
 
 const JWT_SECRET =
   process.env.JWT_SECRET ||
@@ -95,7 +93,6 @@ const isLocalNetworkOrigin = (origin: string): boolean =>
     origin,
   );
 
-// Header di sicurezza HTTP (consente cross-origin solo per le risorse del tile proxy)
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
@@ -121,10 +118,8 @@ app.use(
   }),
 );
 
-// Limite payload JSON ridotto per prevenire saturazione RAM/DB
 app.use(express.json({ limit: "2mb" }));
 
-// --- RATE LIMITERS ANTI BRUTE-FORCE & ANTI SPAM ---
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
@@ -188,13 +183,6 @@ function authMiddleware(
   }
 }
 
-function sanitizeNickname(raw: unknown): string {
-  return String(raw || "")
-    .replace(/[\u0000-\u001F\u007F<>]/g, "")
-    .replace(/\s+/g, " ")
-    .trim();
-}
-
 function isValidClientPhotoDataUrl(raw: unknown): raw is string {
   return (
     typeof raw === "string" &&
@@ -224,7 +212,6 @@ function serializeUser(u: UserRecord) {
   return {
     id: u.id,
     username: u.username,
-    nickname: u.nickname,
     avatar: u.avatar,
     title: u.title,
     prestige: u.prestige,
@@ -296,14 +283,14 @@ function escapeXml(str: string): string {
 
 function buildSvgFallbackCard(
   poi: (typeof MARSALA_POIS)[number],
-  nickname: string,
+  username: string,
   isHolo: boolean,
 ): string {
   const border = isHolo ? "#e879f9" : "#ffd166";
   const safeName = escapeXml(poi.name.slice(0, 28));
   const safeZone = escapeXml(poi.zone.slice(0, 38));
   const safeDesc = escapeXml(poi.shortDesc.slice(0, 52));
-  const safeNick = escapeXml(nickname);
+  const safeUser = escapeXml(username);
   const safeIcon = escapeXml(poi.icon);
 
   const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="540" height="780" viewBox="0 0 540 780">
@@ -317,7 +304,7 @@ function buildSvgFallbackCard(
     <text x="36" y="458" fill="#ffd166" font-family="monospace" font-size="22" font-weight="bold">${safeName}</text>
     <text x="36" y="486" fill="#4cc9f0" font-family="monospace" font-size="17">${safeZone}</text>
     <text x="36" y="530" fill="#f4f1de" font-family="monospace" font-size="14">${safeDesc}</text>
-    <text x="36" y="680" fill="#e2e8f0" font-family="monospace" font-size="16">PLAYER: ${safeNick}</text>
+    <text x="36" y="680" fill="#e2e8f0" font-family="monospace" font-size="16">PLAYER: ${safeUser}</text>
     <text x="36" y="710" fill="#94a3b8" font-family="monospace" font-size="15">GPS: ${poi.lat.toFixed(5)}, ${poi.lng.toFixed(5)}</text>
   </svg>`;
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
@@ -444,7 +431,6 @@ app.post(
     try {
       const {
         username,
-        nickname,
         password,
         gender,
         skinTone,
@@ -453,7 +439,6 @@ app.post(
         beard,
       } = req.body as {
         username?: string;
-        nickname?: string;
         password?: string;
         gender?: string;
         skinTone?: string;
@@ -462,22 +447,17 @@ app.post(
         beard?: string;
       };
 
-      const cleanUser = (username || "").trim().toLowerCase();
-      const cleanNick = sanitizeNickname(nickname);
+      const cleanUser = (username || "").trim();
 
       if (
         cleanUser.length < 3 ||
-        cleanUser.length > 30 ||
+        cleanUser.length > 20 ||
         !USERNAME_REGEX.test(cleanUser)
       ) {
         res.status(400).json({
           error:
-            "Username tra 3 e 30 caratteri (solo lettere, numeri, punti, _ o -).",
+            "Username tra 3 e 20 caratteri (solo lettere, numeri, punti, _ o -).",
         });
-        return;
-      }
-      if (cleanNick.length < 2 || cleanNick.length > 20) {
-        res.status(400).json({ error: "Nickname tra 2 e 20 caratteri." });
         return;
       }
       if (!password || password.length < 6 || password.length > 100) {
@@ -486,13 +466,9 @@ app.post(
       }
 
       if (await findUserByUsername(cleanUser)) {
-        res.status(409).json({ error: "Username già registrato." });
-        return;
-      }
-      if (await isNicknameTaken(cleanNick)) {
         res
           .status(409)
-          .json({ error: "Nickname già scelto da un altro player." });
+          .json({ error: "Username già scelto da un altro player." });
         return;
       }
 
@@ -510,7 +486,6 @@ app.post(
       const user = await createUser({
         id: crypto.randomUUID(),
         username: cleanUser,
-        nickname: cleanNick,
         passwordHash,
         avatar: initialAvatar,
       });
@@ -540,7 +515,7 @@ app.post(
         username?: string;
         password?: string;
       };
-      const cleanUser = (username || "").trim().toLowerCase();
+      const cleanUser = (username || "").trim();
 
       const user = await findUserByUsername(cleanUser);
       if (
@@ -604,31 +579,6 @@ app.get(
     } catch (err) {
       console.error("[GET PROGRESS ERROR]", err);
       res.status(500).json({ error: "Impossibile caricare i progressi." });
-    }
-  },
-);
-
-app.patch(
-  "/api/auth/nickname",
-  authMiddleware,
-  async (req: AuthRequest, res: Response) => {
-    try {
-      const cleanNick = sanitizeNickname(
-        (req.body as { nickname?: string }).nickname,
-      );
-      if (cleanNick.length < 2 || cleanNick.length > 20) {
-        res.status(400).json({ error: "Nickname tra 2 e 20 caratteri." });
-        return;
-      }
-      if (await isNicknameTaken(cleanNick, req.userId!)) {
-        res.status(409).json({ error: "Nickname già utilizzato." });
-        return;
-      }
-      await updateUserNickname(req.userId!, cleanNick);
-      res.json({ nickname: cleanNick });
-    } catch (err) {
-      console.error("[UPDATE NICKNAME ERROR]", err);
-      res.status(500).json({ error: "Errore aggiornamento nickname." });
     }
   },
 );
@@ -891,7 +841,7 @@ app.post(
         typeof lng === "number" && Number.isFinite(lng) ? lng : poi.lng;
       const effectivePhoto = hasValidPhoto
         ? photoDataUrl
-        : buildSvgFallbackCard(poi, user.nickname, user.prestige > 0);
+        : buildSvgFallbackCard(poi, user.username, user.prestige > 0);
 
       const existingUnlocks = await getUserUnlocks(user.id);
       const prevUnlock = existingUnlocks[poi.id];
@@ -1010,7 +960,7 @@ app.post(
             : poi.xp;
         await upsertUnlock(user.id, {
           poiId: poi.id,
-          photoDataUrl: buildSvgFallbackCard(poi, user.nickname, isHolo),
+          photoDataUrl: buildSvgFallbackCard(poi, user.username, isHolo),
           lat: poi.lat,
           lng: poi.lng,
           accuracy: 5,
@@ -1225,7 +1175,7 @@ app.post(
       await createFeedback({
         id: crypto.randomUUID(),
         userId: user.id,
-        nickname: user.nickname,
+        username: user.username,
         category: validCategory,
         message: cleanMsg,
       });
@@ -1316,7 +1266,7 @@ app.get(
       const rows = await getLeaderboardRows();
       const leaderboard = rows
         .map((r) => ({
-          nickname: r.nickname,
+          username: r.username,
           avatar: r.avatar,
           title: r.title,
           prestige: r.prestige,
@@ -1343,7 +1293,6 @@ app.get(
   },
 );
 
-// Gestore globale errori (CORS, payload troppo grandi o JSON malformati senza esporre stack trace)
 app.use(
   (
     err: Error & { type?: string },
@@ -1370,10 +1319,7 @@ console.log(
 
 initDb()
   .then(async () => {
-    const superUser = (process.env.SUPERUSER_USERNAME || "")
-      .trim()
-      .toLowerCase();
-    const superNick = (process.env.SUPERUSER_NICKNAME || "Fabbro").trim();
+    const superUser = (process.env.SUPERUSER_USERNAME || "").trim();
     const superPass = process.env.SUPERUSER_PASSWORD || "";
 
     if (superUser && superPass) {
@@ -1381,7 +1327,6 @@ initDb()
       await ensureSuperuser(
         "00000000-0000-4000-8000-000000000001",
         superUser,
-        superNick,
         superHash,
       );
       console.log(
