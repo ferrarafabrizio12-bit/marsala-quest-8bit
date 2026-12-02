@@ -155,6 +155,34 @@ export async function initDb(): Promise<void> {
   `);
 
   await pool.query(`ALTER TABLE users DROP COLUMN IF EXISTS nickname;`);
+  await pool.query(`
+    DO $$
+    BEGIN
+      IF EXISTS (
+        SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema()
+          AND table_name = 'users'
+          AND column_name = 'equipped_title'
+      ) THEN
+        IF NOT EXISTS (
+          SELECT 1 FROM information_schema.columns
+          WHERE table_schema = current_schema()
+            AND table_name = 'users'
+            AND column_name = 'title'
+        ) THEN
+          ALTER TABLE users RENAME COLUMN equipped_title TO title;
+        ELSE
+          UPDATE users
+          SET title = COALESCE(NULLIF(title, ''), equipped_title, '${DEFAULT_TITLE_ID}')
+          WHERE title IS NULL OR title = '';
+          ALTER TABLE users DROP COLUMN equipped_title;
+        END IF;
+      END IF;
+    END $$;
+  `);
+  await pool.query(
+    `ALTER TABLE users ADD COLUMN IF NOT EXISTS title VARCHAR(64) NOT NULL DEFAULT '${DEFAULT_TITLE_ID}';`,
+  );
   await pool.query(
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_users_username_lower ON users (LOWER(username));`,
   );
