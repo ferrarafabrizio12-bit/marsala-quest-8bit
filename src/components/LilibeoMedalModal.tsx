@@ -7,7 +7,7 @@ import {
   hasCompletedMaxPrestige,
 } from "../../shared/cosmetics";
 import { renderAvatarSvgString } from "../utils/avatarPixels";
-import { shareOrSaveDataUrl } from "../utils/shareImage";
+import { loadImageWithTimeout, shareOrSaveDataUrl } from "../utils/shareImage";
 import { sound8bit } from "../utils/sound8bit";
 
 interface LilibeoMedalModalProps {
@@ -23,15 +23,6 @@ interface LilibeoMedalModalProps {
 }
 
 type MedalVariant = "creator" | "immortal" | "standard";
-
-function loadImage(src: string): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = src;
-  });
-}
 
 function drawPixelStar(
   ctx: CanvasRenderingContext2D,
@@ -478,7 +469,7 @@ export const LilibeoMedalModal: React.FC<LilibeoMedalModalProps> = ({
       try {
         const svgStr = renderAvatarSvgString(avatar, 148, 185);
         const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
-        const avatarImg = await loadImage(svgUrl);
+        const avatarImg = await loadImageWithTimeout(svgUrl);
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(avatarImg, cardX + 34, cardY + 38, 148, 185);
         ctx.imageSmoothingEnabled = true;

@@ -18,7 +18,7 @@ import { sound8bit } from "../utils/sound8bit";
 import { PixelAvatar } from "./PixelAvatar";
 
 interface AuthScreenProps {
-  onAuthenticated: (user: UserProfile) => void;
+  onAuthenticated: (user: UserProfile) => Promise<void> | void;
 }
 
 const USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/;
@@ -151,7 +151,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
       }
 
       setStoredToken(res.token);
-      onAuthenticated(res.user);
+      await onAuthenticated(res.user);
     } catch (err) {
       sound8bit.error();
       const msg =

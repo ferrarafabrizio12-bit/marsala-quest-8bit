@@ -60,6 +60,7 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
 
   const [inbox, setInbox] = useState<FeedbackItem[]>([]);
   const [loadingInbox, setLoadingInbox] = useState(false);
+  const [inboxError, setInboxError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
   const [showDeleteBox, setShowDeleteBox] = useState(false);
@@ -115,11 +116,16 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   const loadInbox = async () => {
     if (!isSuperuser) return;
     setLoadingInbox(true);
+    setInboxError(null);
     try {
       const res = await api.getAdminFeedbacks();
       setInbox(res.feedbacks);
-    } catch {
-      // Silenzioso
+    } catch (err) {
+      setInboxError(
+        err instanceof Error
+          ? err.message
+          : "Impossibile caricare i feedback.",
+      );
     } finally {
       setLoadingInbox(false);
     }
@@ -178,6 +184,7 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
     sound8bit.prime();
     sound8bit.click();
     setBusyId(item.id);
+    setInboxError(null);
     try {
       await api.setFeedbackRead(item.id, !item.isRead);
       setInbox((prev) =>
@@ -185,8 +192,11 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
           f.id === item.id ? { ...f, isRead: !item.isRead } : f,
         ),
       );
-    } catch {
+    } catch (err) {
       sound8bit.error();
+      setInboxError(
+        err instanceof Error ? err.message : "Errore aggiornamento feedback.",
+      );
     } finally {
       setBusyId(null);
     }
@@ -195,12 +205,16 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   const handleDeleteFeedback = async (id: string) => {
     sound8bit.prime();
     setBusyId(id);
+    setInboxError(null);
     try {
       await api.deleteFeedback(id);
       setInbox((prev) => prev.filter((f) => f.id !== id));
       sound8bit.back();
-    } catch {
+    } catch (err) {
       sound8bit.error();
+      setInboxError(
+        err instanceof Error ? err.message : "Errore eliminazione feedback.",
+      );
     } finally {
       setBusyId(null);
     }
@@ -600,6 +614,12 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
                 🔄 AGGIORNA
               </button>
             </div>
+
+            {inboxError && (
+              <div className="mb-2 bg-[#4c0519] border-2 border-[#ff4d6d] p-2 text-lg text-[#fecdd3]">
+                ⚠ {inboxError}
+              </div>
+            )}
 
             {loadingInbox ? (
               <div className="py-10 text-center font-pixel text-[8px] text-[#4cc9f0]">

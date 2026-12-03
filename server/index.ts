@@ -65,6 +65,7 @@ import {
   getDailyBountyPoiId,
   getEffectiveUnlockRadius,
   getItalyDateString,
+  getPreviousDateString,
   haversineMeters,
 } from "../shared/pois.js";
 import {
@@ -289,11 +290,14 @@ function serializeUser(u: UserRecord) {
 
 function buildDailyBounty(u: UserRecord) {
   const today = getItalyDateString();
+  const yesterday = getPreviousDateString(today);
   const poiId = getDailyBountyPoiId(today);
   const completedToday = u.lastBountyDate === today;
   const nextStreakIfClaimed = completedToday
     ? u.bountyStreak
-    : u.bountyStreak + 1;
+    : u.lastBountyDate === yesterday
+      ? u.bountyStreak + 1
+      : 1;
   return {
     poiId,
     date: today,
@@ -704,6 +708,11 @@ app.patch(
         return;
       }
 
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload avatar non valido." });
+        return;
+      }
+
       const candidate = sanitizeAvatarConfig(req.body);
       const [unlockSummaries, easterEggs] = await Promise.all([
         getUserUnlockSummaries(req.userId!),
@@ -812,6 +821,11 @@ app.patch(
         res
           .status(403)
           .json({ error: "Solo il Superuser può modificare questi permessi." });
+        return;
+      }
+
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
         return;
       }
 
@@ -1049,7 +1063,7 @@ app.post(
       });
 
       const todayStr = getItalyDateString();
-      const yesterdayStr = getItalyDateString(new Date(Date.now() - 86400000));
+      const yesterdayStr = getPreviousDateString(todayStr);
       const dailyBountyId = getDailyBountyPoiId(todayStr);
 
       let bountyResult = {

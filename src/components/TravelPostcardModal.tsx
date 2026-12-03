@@ -3,7 +3,8 @@ import { MARSALA_POIS } from "../../shared/pois";
 import { getTitleById } from "../../shared/cosmetics";
 import type { UnlockData, UserProfile } from "../types/game";
 import { renderAvatarSvgString } from "../utils/avatarPixels";
-import { shareOrSaveDataUrl } from "../utils/shareImage";
+import { loadImageWithTimeout, shareOrSaveDataUrl } from "../utils/shareImage";
+import { renderVoronoiFogMask } from "../utils/voronoiFog";
 import { sound8bit } from "../utils/sound8bit";
 
 interface TravelPostcardModalProps {
@@ -18,19 +19,6 @@ const API_BASE = (import.meta.env.VITE_API_URL || "")
   .trim()
   .replace(/\/+$/, "");
 const TILE_CACHE_VERSION = "osm4";
-
-function loadImage(
-  src: string,
-  crossOrigin?: string,
-): Promise<HTMLImageElement> {
-  return new Promise((resolve, reject) => {
-    const img = new Image();
-    if (crossOrigin) img.crossOrigin = crossOrigin;
-    img.onload = () => resolve(img);
-    img.onerror = reject;
-    img.src = src;
-  });
-}
 
 function lngToTileX(lng: number, zoom: number): number {
   return ((lng + 180) / 360) * Math.pow(2, zoom);
@@ -99,7 +87,7 @@ async function renderMarsalaRealMapSnapshot(
     for (let ty = startTy; ty <= endTy; ty++) {
       const tileUrl = `${API_BASE}/api/map-tile/${zoom}/${tx}/${ty}.png?v=${TILE_CACHE_VERSION}`;
       tileJobs.push(
-        loadImage(tileUrl, "anonymous")
+        loadImageWithTimeout(tileUrl, "anonymous")
           .then((img) => ({ img, tx, ty }))
           .catch(() => null),
       );
@@ -116,91 +104,16 @@ async function renderMarsalaRealMapSnapshot(
   }
 
   // 2. Applica il Puzzle Voronoi: tessere sbloccate a colori, tessere mancanti in grigio
-  const unlockedCount = Object.keys(unlocks).length;
-  if (unlockedCount < MARSALA_POIS.length) {
-    const step = 4;
-    const gw = Math.ceil(width / step);
-    const gh = Math.ceil(height / step);
-
-    const fogCanvas = document.createElement("canvas");
-    fogCanvas.width = gw;
-    fogCanvas.height = gh;
-    const fctx = fogCanvas.getContext("2d")!;
-    const imgData = fctx.createImageData(gw, gh);
-    const data = imgData.data;
-
-    const count = MARSALA_POIS.length;
-    const pxArr = new Float32Array(count);
-    const pyArr = new Float32Array(count);
-    const unlArr = new Uint8Array(count);
-
-    for (let i = 0; i < count; i++) {
-      const p = MARSALA_POIS[i];
-      const pt = projectLatLng(p.lat, p.lng);
-      pxArr[i] = pt.x / step;
-      pyArr[i] = pt.y / step;
-      unlArr[i] = unlocks[p.id] ? 1 : 0;
-    }
-
-    const ownerGrid = new Int16Array(gw * gh);
-
-    for (let y = 0; y < gh; y++) {
-      const rowOffset = y * gw;
-      for (let x = 0; x < gw; x++) {
-        let bestIdx = 0;
-        let bestDist = Infinity;
-        for (let i = 0; i < count; i++) {
-          const dx = x - pxArr[i];
-          const dy = y - pyArr[i];
-          const d2 = dx * dx + dy * dy;
-          if (d2 < bestDist) {
-            bestDist = d2;
-            bestIdx = i;
-          }
-        }
-        ownerGrid[rowOffset + x] = bestIdx;
-        const pIdx = (rowOffset + x) * 4;
-        if (unlArr[bestIdx]) {
-          data[pIdx] = 0;
-          data[pIdx + 1] = 0;
-          data[pIdx + 2] = 0;
-          data[pIdx + 3] = 0;
-        } else {
-          data[pIdx] = 128;
-          data[pIdx + 1] = 128;
-          data[pIdx + 2] = 128;
-          data[pIdx + 3] = 255;
-        }
-      }
-    }
-
-    fctx.putImageData(imgData, 0, 0);
-
-    ctx.save();
-    ctx.globalCompositeOperation = "color";
-    ctx.drawImage(fogCanvas, 0, 0, gw, gh, 0, 0, width, height);
-    ctx.restore();
-
-    if (unlockedCount > 0) {
-      ctx.save();
-      ctx.fillStyle = "rgba(255, 209, 102, 0.55)";
-      for (let y = 1; y < gh; y++) {
-        const rowOffset = y * gw;
-        for (let x = 1; x < gw; x++) {
-          const cur = ownerGrid[rowOffset + x];
-          const left = ownerGrid[rowOffset + x - 1];
-          const up = ownerGrid[rowOffset - gw + x];
-          if (
-            (cur !== left && unlArr[cur] !== unlArr[left]) ||
-            (cur !== up && unlArr[cur] !== unlArr[up])
-          ) {
-            ctx.fillRect(x * step, y * step, step, step);
-          }
-        }
-      }
-      ctx.restore();
-    }
-  }
+  renderVoronoiFogMask({
+    ctx,
+    width,
+    height,
+    unlockedIds: new Set(Object.keys(unlocks)),
+    projectPoi: projectLatLng,
+    compositeOperation: "color",
+    seamColor: "rgba(255, 209, 102, 0.55)",
+    smoothEdges: false,
+  });
 
   // 3. Disegna tutti i 20 marker POI sopra la mappa
   for (const poi of MARSALA_POIS) {
@@ -343,7 +256,7 @@ export const TravelPostcardModal: React.FC<TravelPostcardModalProps> = ({
       try {
         const svgStr = renderAvatarSvgString(user.avatar, 152, 186);
         const svgUrl = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svgStr)}`;
-        const avatarImg = await loadImage(svgUrl);
+        const avatarImg = await loadImageWithTimeout(svgUrl);
         ctx.imageSmoothingEnabled = false;
         ctx.drawImage(avatarImg, 108, 236, 152, 186);
         ctx.imageSmoothingEnabled = true;
@@ -445,7 +358,7 @@ export const TravelPostcardModal: React.FC<TravelPostcardModalProps> = ({
           const cx = startX + i * (cardW + gap);
           const cy = 1230;
           try {
-            const cImg = await loadImage(item.photoDataUrl);
+            const cImg = await loadImageWithTimeout(item.photoDataUrl);
             ctx.drawImage(cImg, cx, cy, cardW, cardH);
           } catch {
             ctx.fillStyle = "#141b33";

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { haversineMeters } from "../../shared/pois";
+import { bearingDegrees, haversineMeters } from "../../shared/pois";
 
 export type CompassPermissionState =
   | "prompt"
@@ -18,23 +18,6 @@ export interface RealGpsState {
   status: "SEARCHING" | "LOCKED" | "ERROR";
   errorMessage: string | null;
   retry: () => void;
-}
-
-function computeStepBearing(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number,
-): number {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const toDeg = (r: number) => (r * 180) / Math.PI;
-  const φ1 = toRad(lat1);
-  const φ2 = toRad(lat2);
-  const Δλ = toRad(lng2 - lng1);
-  const y = Math.sin(Δλ) * Math.cos(φ2);
-  const x =
-    Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-  return (Math.round(toDeg(Math.atan2(y, x))) + 360) % 360;
 }
 
 function getInitialCompassPermission(): CompassPermissionState {
@@ -65,6 +48,7 @@ export function useRealGps(enabled: boolean): RealGpsState {
 
   const watchIdRef = useRef<number | null>(null);
   const lastStepPosRef = useRef<{ lat: number; lng: number } | null>(null);
+  const lastCompassRef = useRef<{ deg: number; at: number } | null>(null);
 
   const retry = useCallback(() => {
     setStatus("SEARCHING");
@@ -129,11 +113,13 @@ export function useRealGps(enabled: boolean): RealGpsState {
           );
           if (moved >= 4) {
             setGpsHeading(
-              computeStepBearing(
-                lastStepPosRef.current.lat,
-                lastStepPosRef.current.lng,
-                nextLat,
-                nextLng,
+              Math.round(
+                bearingDegrees(
+                  lastStepPosRef.current.lat,
+                  lastStepPosRef.current.lng,
+                  nextLat,
+                  nextLng,
+                ),
               ),
             );
             lastStepPosRef.current = { lat: nextLat, lng: nextLng };
@@ -182,6 +168,21 @@ export function useRealGps(enabled: boolean): RealGpsState {
       return;
     }
 
+    const applyCompassHeading = (rawDeg: number) => {
+      const normalized = ((Math.round(rawDeg) % 360) + 360) % 360;
+      const now = Date.now();
+      const prev = lastCompassRef.current;
+      if (prev) {
+        const diff = Math.abs(normalized - prev.deg);
+        const angularDiff = Math.min(diff, 360 - diff);
+        if (angularDiff < 2 || now - prev.at < 80) {
+          return;
+        }
+      }
+      lastCompassRef.current = { deg: normalized, at: now };
+      setCompassHeading(normalized);
+    };
+
     const handleOrientation = (event: DeviceOrientationEvent) => {
       const ev = event as DeviceOrientationEvent & {
         webkitCompassHeading?: number;
@@ -190,16 +191,16 @@ export function useRealGps(enabled: boolean): RealGpsState {
         typeof ev.webkitCompassHeading === "number" &&
         !Number.isNaN(ev.webkitCompassHeading)
       ) {
-        setCompassHeading(Math.round(ev.webkitCompassHeading));
+        applyCompassHeading(ev.webkitCompassHeading);
         setCompassPermission("granted");
       } else if (event.absolute && typeof event.alpha === "number") {
-        setCompassHeading(Math.round((360 - event.alpha) % 360));
+        applyCompassHeading(360 - event.alpha);
         setCompassPermission("granted");
       } else if (
         typeof event.alpha === "number" &&
         compassPermission === "granted"
       ) {
-        setCompassHeading(Math.round((360 - event.alpha) % 360));
+        applyCompassHeading(360 - event.alpha);
       }
     };
 

@@ -723,6 +723,8 @@ export const DexModal: React.FC<DexModalProps> = ({
                         <img
                           src={u.photoDataUrl}
                           alt={poi.name}
+                          loading="lazy"
+                          decoding="async"
                           className="mt-2 w-full h-40 object-contain bg-[#0b0e1a] border-2 border-[#ffd166]"
                         />
                       ) : (

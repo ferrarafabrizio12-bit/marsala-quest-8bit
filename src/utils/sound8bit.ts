@@ -56,6 +56,10 @@ class Sound8BitEngine {
     gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
     osc.start(start);
     osc.stop(start + duration + 0.01);
   }
@@ -83,6 +87,10 @@ class Sound8BitEngine {
     gain.gain.exponentialRampToValueAtTime(0.0008, start + duration);
     osc.connect(gain);
     gain.connect(ctx.destination);
+    osc.onended = () => {
+      osc.disconnect();
+      gain.disconnect();
+    };
     osc.start(start);
     osc.stop(start + duration + 0.01);
   }

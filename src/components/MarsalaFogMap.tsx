@@ -1,16 +1,22 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import L from "leaflet";
 import {
   MARSALA_BOUNDS,
   MARSALA_CENTER,
   MARSALA_POIS,
   type PoiDefinition,
+  bearingDegrees,
   haversineMeters,
 } from "../../shared/pois";
 import type { AvatarConfig } from "../../shared/cosmetics";
 import type { RealGpsState } from "../hooks/useRealGps";
 import type { UnlockData } from "../types/game";
 import { renderAvatarSvgString } from "../utils/avatarPixels";
+import {
+  type VoronoiWorkspace,
+  createVoronoiWorkspace,
+  renderVoronoiFogMask,
+} from "../utils/voronoiFog";
 import type { WalkingRouteData } from "../utils/walkingRoute";
 import { sound8bit } from "../utils/sound8bit";
 
@@ -42,23 +48,6 @@ const FULL_MARSALA_CENTER: [number, number] = [37.813, 12.465];
 const getResponsiveMinZoom = (): number =>
   typeof window !== "undefined" && window.innerWidth < 768 ? 11 : 12;
 
-function computeBearing(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number,
-): number {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const toDeg = (r: number) => (r * 180) / Math.PI;
-  const φ1 = toRad(lat1);
-  const φ2 = toRad(lat2);
-  const Δλ = toRad(lng2 - lng1);
-  const y = Math.sin(Δλ) * Math.cos(φ2);
-  const x =
-    Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-  return (Math.round(toDeg(Math.atan2(y, x))) + 360) % 360;
-}
-
 export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
   gps,
   avatar,
@@ -77,7 +66,7 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
   const colorContainerRef = useRef<HTMLDivElement | null>(null);
   const mainContainerRef = useRef<HTMLDivElement | null>(null);
   const fogCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const offscreenPuzzleRef = useRef<HTMLCanvasElement | null>(null);
+  const voronoiWorkspaceRef = useRef<VoronoiWorkspace | null>(null);
 
   const colorMapRef = useRef<L.Map | null>(null);
   const mainMapRef = useRef<L.Map | null>(null);
@@ -85,19 +74,10 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
   const poiMarkersRef = useRef(new Map<string, L.Marker>());
   const markerStateKeysRef = useRef(new Map<string, string>());
   const playerMarkerRef = useRef<L.Marker | null>(null);
+  const lastAvatarSvgRef = useRef<string | null>(null);
   const accuracyCircleRef = useRef<L.Circle | null>(null);
   const routeShadowRef = useRef<L.Polyline | null>(null);
   const routeLineRef = useRef<L.Polyline | null>(null);
-
-  const voronoiBuffersRef = useRef<{
-    gw: number;
-    gh: number;
-    imgData: ImageData;
-    ownerGrid: Int16Array;
-  } | null>(null);
-  const poiXBufRef = useRef(new Float32Array(MARSALA_POIS.length));
-  const poiYBufRef = useRef(new Float32Array(MARSALA_POIS.length));
-  const poiUnlockedBufRef = useRef(new Uint8Array(MARSALA_POIS.length));
 
   const [zoomLevel, setZoomLevel] = useState<number>(14);
   const zoomLevelRef = useRef<number>(14);
@@ -106,13 +86,21 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
   const minZoomRef = useRef<number>(minZoom);
   minZoomRef.current = minZoom;
 
-  const unlocksRef = useRef(unlocks);
-  unlocksRef.current = unlocks;
+  const avatarSvg = useMemo(
+    () => renderAvatarSvgString(avatar, 36, 44),
+    [avatar],
+  );
+  const unlockedIdSet = useMemo(
+    () => new Set(Object.keys(unlocks)),
+    [unlocks],
+  );
+  const unlockedIdSetRef = useRef(unlockedIdSet);
+  unlockedIdSetRef.current = unlockedIdSet;
 
   const onOpenWardrobeRef = useRef(onOpenWardrobe);
   onOpenWardrobeRef.current = onOpenWardrobe;
 
-  const isMapCompleted = Object.keys(unlocks).length >= MARSALA_POIS.length;
+  const isMapCompleted = unlockedIdSet.size >= MARSALA_POIS.length;
   const showLabels = zoomLevel >= 15;
 
   // Sistema Puzzle di Voronoi: ogni pixel appartiene al POI più vicino; due pezzi adiacenti si saldano senza buchi grigi
@@ -148,125 +136,21 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
     ctx.globalCompositeOperation = "source-over";
     ctx.clearRect(0, 0, size.x, size.y);
 
-    const currentUnlocks = unlocksRef.current;
-    const unlockedCount = Object.keys(currentUnlocks).length;
-
-    // 20/20 sbloccati: tutti i pezzi del puzzle sono uniti e l'intera mappa è a colori
-    if (unlockedCount >= MARSALA_POIS.length) {
-      return;
+    if (!voronoiWorkspaceRef.current) {
+      voronoiWorkspaceRef.current = createVoronoiWorkspace();
     }
 
-    // 0/20 sbloccati: tutta la mappa è ancora grigia
-    if (unlockedCount === 0) {
-      ctx.fillStyle = "rgb(128, 128, 128)";
-      ctx.fillRect(0, 0, size.x, size.y);
-      return;
-    }
-
-    // Calcolo tassellatura Voronoi su griglia veloce 4px (zero lag, zero buchi tra pezzi vicini)
-    const step = 4;
-    const gw = Math.max(1, Math.ceil(size.x / step));
-    const gh = Math.max(1, Math.ceil(size.y / step));
-
-    if (!offscreenPuzzleRef.current) {
-      offscreenPuzzleRef.current = document.createElement("canvas");
-    }
-    const off = offscreenPuzzleRef.current;
-    if (off.width !== gw || off.height !== gh) {
-      off.width = gw;
-      off.height = gh;
-    }
-
-    const octx = off.getContext("2d");
-    if (!octx) return;
-
-    let bufs = voronoiBuffersRef.current;
-    if (!bufs || bufs.gw !== gw || bufs.gh !== gh) {
-      bufs = {
-        gw,
-        gh,
-        imgData: octx.createImageData(gw, gh),
-        ownerGrid: new Int16Array(gw * gh),
-      };
-      voronoiBuffersRef.current = bufs;
-    }
-
-    const { imgData, ownerGrid } = bufs;
-    const data = imgData.data;
-
-    const count = MARSALA_POIS.length;
-    const poiX = poiXBufRef.current;
-    const poiY = poiYBufRef.current;
-    const poiUnlocked = poiUnlockedBufRef.current;
-
-    for (let i = 0; i < count; i++) {
-      const p = MARSALA_POIS[i];
-      const pt = mainMap.latLngToContainerPoint([p.lat, p.lng]);
-      poiX[i] = pt.x / step;
-      poiY[i] = pt.y / step;
-      poiUnlocked[i] = currentUnlocks[p.id] ? 1 : 0;
-    }
-
-    for (let y = 0; y < gh; y++) {
-      const rowOffset = y * gw;
-      for (let x = 0; x < gw; x++) {
-        let bestIdx = 0;
-        let bestDist = Infinity;
-
-        for (let i = 0; i < count; i++) {
-          const dx = x - poiX[i];
-          const dy = y - poiY[i];
-          const distSq = dx * dx + dy * dy;
-          if (distSq < bestDist) {
-            bestDist = distSq;
-            bestIdx = i;
-          }
-        }
-
-        ownerGrid[rowOffset + x] = bestIdx;
-        const pIdx = (rowOffset + x) * 4;
-
-        if (poiUnlocked[bestIdx]) {
-          // Tessera sbloccata: trasparente per far emergere la mappa a colori sottostante
-          data[pIdx] = 0;
-          data[pIdx + 1] = 0;
-          data[pIdx + 2] = 0;
-          data[pIdx + 3] = 0;
-        } else {
-          // Tessera ancora da sbloccare: grigio neutro (desatura i colori sottostanti)
-          data[pIdx] = 128;
-          data[pIdx + 1] = 128;
-          data[pIdx + 2] = 128;
-          data[pIdx + 3] = 255;
-        }
-      }
-    }
-
-    octx.putImageData(imgData, 0, 0);
-
-    // Applica il puzzle con interpolazione morbida sui bordi
-    ctx.imageSmoothingEnabled = true;
-    ctx.drawImage(off, 0, 0, gw, gh, 0, 0, size.x, size.y);
-
-    // Evidenzia delicatamente le linee di incastro tra tessere sbloccate e tessere ancora grigie
-    ctx.save();
-    ctx.globalCompositeOperation = "source-over";
-    ctx.fillStyle = "rgba(255, 209, 102, 0.35)";
-    for (let y = 1; y < gh; y++) {
-      const rowOffset = y * gw;
-      for (let x = 1; x < gw; x++) {
-        const cur = ownerGrid[rowOffset + x];
-        const left = ownerGrid[rowOffset + x - 1];
-        const up = ownerGrid[rowOffset - gw + x];
-        if (
-          (cur !== left && poiUnlocked[cur] !== poiUnlocked[left]) ||
-          (cur !== up && poiUnlocked[cur] !== poiUnlocked[up])
-        ) {
-          ctx.fillRect(x * step, y * step, step, step);
-        }
-      }
-    }
-    ctx.restore();
+    renderVoronoiFogMask({
+      ctx,
+      width: size.x,
+      height: size.y,
+      unlockedIds: unlockedIdSetRef.current,
+      projectPoi: (lat, lng) => mainMap.latLngToContainerPoint([lat, lng]),
+      compositeOperation: "source-over",
+      seamColor: "rgba(255, 209, 102, 0.35)",
+      smoothEdges: true,
+      workspace: voronoiWorkspaceRef.current,
+    });
   };
 
   useEffect(() => {
@@ -566,12 +450,10 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
     onSelectPoi,
   ]);
 
-  // Avatar giocatore + Freccia direzionale dietro allo sprite
+  // Avatar giocatore + Freccia direzionale dietro allo sprite (evita rebuild DOM su rotazione bussola)
   useEffect(() => {
     const map = mainMapRef.current;
     if (!map || gps.lat === null || gps.lng === null) return;
-
-    const avatarSvg = renderAvatarSvgString(avatar, 36, 44);
 
     const fallbackAim =
       walkingRoute?.nextWaypoint ??
@@ -580,82 +462,96 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
       gps.heading !== null
         ? gps.heading
         : fallbackAim
-          ? computeBearing(gps.lat, gps.lng, fallbackAim[0], fallbackAim[1])
+          ? Math.round(
+              bearingDegrees(gps.lat, gps.lng, fallbackAim[0], fallbackAim[1]),
+            )
           : 0;
 
-    const arrowHtml = `
-      <div style="
-        position: absolute;
-        top: 24px;
-        left: 50%;
-        width: 84px;
-        height: 84px;
-        transform: translate(-50%, -50%) rotate(${arrowDeg}deg);
-        transition: transform 160ms linear;
-        pointer-events: none;
-        z-index: 1;
-      ">
-        <svg viewBox="0 0 84 84" width="84" height="84">
-          <rect
-            x="39.75"
-            y="16"
-            width="4.5"
-            height="26"
-            fill="#ffd166"
-            stroke="#000000"
-            stroke-width="1.8"
-          />
-          <polygon
-            points="42,4 33,17 51,17"
-            fill="#ff4d6d"
-            stroke="#000000"
-            stroke-width="2"
-          />
-        </svg>
-      </div>
-    `;
-
-    const playerIcon = L.divIcon({
-      className: "bg-transparent border-0",
-      html: `
-        <div
-          style="transform: translate(-50%, -62%); position: relative; cursor: pointer;"
-          class="flex flex-col items-center"
-          title="Tocca per personalizzare il tuo Look"
-        >
-          ${arrowHtml}
-          <div style="position: relative; z-index: 10;" class="flex flex-col items-center">
-            ${avatarSvg}
-            <span style="
-              margin-top: -2px;
-              background: #4cc9f0;
-              color: #000;
-              font-family: 'Press Start 2P', monospace;
-              font-size: 7px;
-              padding: 1px 4px;
-              border: 2px solid #000;
-              box-shadow: 2px 2px 0 #000;
-            ">TU</span>
-          </div>
+    if (!playerMarkerRef.current || lastAvatarSvgRef.current !== avatarSvg) {
+      const arrowHtml = `
+        <div data-player-arrow style="
+          position: absolute;
+          top: 24px;
+          left: 50%;
+          width: 84px;
+          height: 84px;
+          transform: translate(-50%, -50%) rotate(${arrowDeg}deg);
+          transition: transform 160ms linear;
+          pointer-events: none;
+          z-index: 1;
+        ">
+          <svg viewBox="0 0 84 84" width="84" height="84">
+            <rect
+              x="39.75"
+              y="16"
+              width="4.5"
+              height="26"
+              fill="#ffd166"
+              stroke="#000000"
+              stroke-width="1.8"
+            />
+            <polygon
+              points="42,4 33,17 51,17"
+              fill="#ff4d6d"
+              stroke="#000000"
+              stroke-width="2"
+            />
+          </svg>
         </div>
-      `,
-      iconSize: [0, 0],
-    });
+      `;
 
-    if (!playerMarkerRef.current) {
-      const marker = L.marker([gps.lat, gps.lng], {
-        icon: playerIcon,
-        zIndexOffset: 900,
-      }).addTo(map);
-      marker.on("click", () => {
-        sound8bit.click();
-        void gps.requestCompassPermission();
-        onOpenWardrobeRef.current();
+      const playerIcon = L.divIcon({
+        className: "bg-transparent border-0",
+        html: `
+          <div
+            style="transform: translate(-50%, -62%); position: relative; cursor: pointer;"
+            class="flex flex-col items-center"
+            title="Tocca per personalizzare il tuo Look"
+          >
+            ${arrowHtml}
+            <div style="position: relative; z-index: 10;" class="flex flex-col items-center">
+              ${avatarSvg}
+              <span style="
+                margin-top: -2px;
+                background: #4cc9f0;
+                color: #000;
+                font-family: 'Press Start 2P', monospace;
+                font-size: 7px;
+                padding: 1px 4px;
+                border: 2px solid #000;
+                box-shadow: 2px 2px 0 #000;
+              ">TU</span>
+            </div>
+          </div>
+        `,
+        iconSize: [0, 0],
       });
-      playerMarkerRef.current = marker;
+
+      lastAvatarSvgRef.current = avatarSvg;
+
+      if (!playerMarkerRef.current) {
+        const marker = L.marker([gps.lat, gps.lng], {
+          icon: playerIcon,
+          zIndexOffset: 900,
+        }).addTo(map);
+        marker.on("click", () => {
+          sound8bit.click();
+          void gps.requestCompassPermission();
+          onOpenWardrobeRef.current();
+        });
+        playerMarkerRef.current = marker;
+      } else {
+        playerMarkerRef.current.setLatLng([gps.lat, gps.lng]);
+        playerMarkerRef.current.setIcon(playerIcon);
+      }
     } else {
       playerMarkerRef.current.setLatLng([gps.lat, gps.lng]);
-      playerMarkerRef.current.setIcon(playerIcon);
+      const arrowEl = playerMarkerRef.current
+        .getElement()
+        ?.querySelector<HTMLElement>("[data-player-arrow]");
+      if (arrowEl) {
+        arrowEl.style.transform = `translate(-50%, -50%) rotate(${arrowDeg}deg)`;
+      }
     }
 
     if (!accuracyCircleRef.current) {
@@ -676,7 +572,7 @@ export const MarsalaFogMap: React.FC<MarsalaFogMapProps> = ({
     gps.lng,
     gps.accuracy,
     gps.heading,
-    avatar,
+    avatarSvg,
     navTargetPoi,
     walkingRoute,
   ]);

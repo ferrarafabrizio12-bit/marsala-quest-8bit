@@ -12,6 +12,7 @@ import {
   type PoiDefinition,
   getDailyBountyPoiId,
   getItalyDateString,
+  getPreviousDateString,
 } from "../shared/pois";
 import {
   type AvatarConfig,
@@ -89,8 +90,13 @@ function buildFallbackDailyBounty(
   bountyStreak = 0,
 ): DailyBountyInfo {
   const today = getItalyDateString();
+  const yesterday = getPreviousDateString(today);
   const completedToday = lastBountyDate === today;
-  const nextStreak = completedToday ? bountyStreak : bountyStreak + 1;
+  const nextStreak = completedToday
+    ? bountyStreak
+    : lastBountyDate === yesterday
+      ? bountyStreak + 1
+      : 1;
   return {
     poiId: getDailyBountyPoiId(today),
     date: today,
@@ -974,9 +980,9 @@ export default function App() {
   if (!user) {
     return (
       <AuthScreen
-        onAuthenticated={(u) => {
-          setUser(u);
-          void loadProgress(true);
+        onAuthenticated={async (u) => {
+          await loadProgress(true);
+          setUser((prev) => prev ?? u);
         }}
       />
     );

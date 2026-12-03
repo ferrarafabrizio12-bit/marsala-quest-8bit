@@ -3,11 +3,13 @@ import assert from "node:assert/strict";
 import {
   EASTER_EGGS,
   MARSALA_POIS,
+  bearingDegrees,
   getAdaptiveFogRadiusMeters,
   getCurrentCardEdition,
   getDailyBountyPoiId,
   getEffectiveUnlockRadius,
   getItalyDateString,
+  getPreviousDateString,
   haversineMeters,
 } from "../shared/pois.js";
 import {
@@ -52,6 +54,14 @@ test("haversineMeters and prestige unlock radius behave accurately", () => {
 test("daily bounty selection is deterministic for a given Italy date", () => {
   const dateStr = getItalyDateString(new Date("2026-07-15T12:00:00Z"));
   assert.equal(dateStr, "2026-07-15");
+  assert.equal(getPreviousDateString("2026-03-01"), "2026-02-28");
+  assert.equal(getPreviousDateString("2024-03-01"), "2024-02-29");
+  assert.equal(getPreviousDateString("2026-10-26"), "2026-10-25");
+
+  const north = Math.round(bearingDegrees(37.8, 12.43, 37.9, 12.43));
+  const east = Math.round(bearingDegrees(37.8, 12.43, 37.8, 12.53));
+  assert.equal(north, 0);
+  assert.equal(east, 90);
   const poiA = getDailyBountyPoiId(dateStr);
   const poiB = getDailyBountyPoiId(dateStr);
   assert.equal(poiA, poiB);

@@ -470,6 +470,13 @@ export function getItalyDateString(date: Date = new Date()): string {
   }).format(date);
 }
 
+/** Restituisce la data precedente (YYYY-MM-DD) in modo immune ai cambi d'ora legale (DST) */
+export function getPreviousDateString(dateStr: string): string {
+  const [y, m, d] = dateStr.split("-").map(Number);
+  const prev = new Date(Date.UTC(y, m - 1, d - 1));
+  return prev.toISOString().slice(0, 10);
+}
+
 /** Seleziona in modo deterministico lo stesso POI del giorno per tutti i giocatori */
 export function getDailyBountyPoiId(
   dateStr: string = getItalyDateString(),
@@ -515,7 +522,7 @@ export function getCurrentCardEdition(
   return "standard";
 }
 
-function bearingDegrees(
+export function bearingDegrees(
   lat1: number,
   lng1: number,
   lat2: number,

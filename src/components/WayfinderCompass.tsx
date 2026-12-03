@@ -1,6 +1,7 @@
 import React from "react";
 import {
   type PoiDefinition,
+  bearingDegrees,
   getEffectiveUnlockRadius,
   haversineMeters,
 } from "../../shared/pois";
@@ -15,23 +16,6 @@ interface WayfinderCompassProps {
   prestige: number;
   onOpenPoi: (poi: PoiDefinition) => void;
   onClearTarget: () => void;
-}
-
-function computeBearingDegrees(
-  lat1: number,
-  lng1: number,
-  lat2: number,
-  lng2: number,
-): number {
-  const toRad = (d: number) => (d * Math.PI) / 180;
-  const toDeg = (r: number) => (r * 180) / Math.PI;
-  const φ1 = toRad(lat1);
-  const φ2 = toRad(lat2);
-  const Δλ = toRad(lng2 - lng1);
-  const y = Math.sin(Δλ) * Math.cos(φ2);
-  const x =
-    Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
-  return (Math.round(toDeg(Math.atan2(y, x))) + 360) % 360;
 }
 
 function cardinalItalian(deg: number): string {
@@ -77,7 +61,9 @@ export const WayfinderCompass: React.FC<WayfinderCompassProps> = ({
 
   // Direzione geografica (0° = Nord) verso il prossimo incrocio/POI
   const targetBearing = hasGps
-    ? computeBearingDegrees(gps.lat!, gps.lng!, aimPoint[0], aimPoint[1])
+    ? Math.round(
+        bearingDegrees(gps.lat!, gps.lng!, aimPoint[0], aimPoint[1]),
+      )
     : null;
 
   // Direzione verso cui stai puntando col telefono (0° = Nord, stesso riferimento della mappa)

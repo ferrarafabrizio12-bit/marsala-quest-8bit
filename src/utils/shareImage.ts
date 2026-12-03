@@ -1,3 +1,36 @@
+export function loadImageWithTimeout(
+  src: string,
+  crossOrigin?: string,
+  timeoutMs = 8000,
+): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (crossOrigin) img.crossOrigin = crossOrigin;
+
+    let settled = false;
+    const timer = window.setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      img.src = "";
+      reject(new Error("Timeout caricamento immagine."));
+    }, timeoutMs);
+
+    img.onload = () => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      resolve(img);
+    };
+    img.onerror = (err) => {
+      if (settled) return;
+      settled = true;
+      window.clearTimeout(timer);
+      reject(err);
+    };
+    img.src = src;
+  });
+}
+
 export async function shareOrSaveDataUrl(
   dataUrl: string,
   filename: string,
