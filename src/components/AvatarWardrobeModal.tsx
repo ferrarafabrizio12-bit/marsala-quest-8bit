@@ -78,6 +78,7 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
   );
   const [activeSlot, setActiveSlot] = useState<CosmeticSlot>("hat");
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   const previewTitle = getTitleById(draftTitle);
 
@@ -226,6 +227,7 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
     sound8bit.prime();
     sound8bit.click();
     setSaving(true);
+    setSaveError(null);
     try {
       const normalizedDraft: AvatarConfig = {
         ...draft,
@@ -244,15 +246,28 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
         }
       }
       onClose();
-    } catch {
+    } catch (err) {
       sound8bit.error();
+      setSaveError(
+        err instanceof Error
+          ? err.message
+          : "Impossibile salvare il look. Riprova tra poco.",
+      );
     } finally {
       setSaving(false);
     }
   };
 
   return (
-    <div className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Armadio e Aspetto"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !saving) onClose();
+      }}
+      className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3"
+    >
       <div className="nes-box-gold w-full sm:max-w-lg max-h-[90dvh] flex flex-col p-4 safe-bottom">
         {/* Header */}
         <div className="flex justify-between items-center border-b-[3px] border-[#2e3d6b] pb-2.5 mb-3">
@@ -260,6 +275,8 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
             👕 ARMADIO &amp; ASPETTO
           </h3>
           <button
+            type="button"
+            aria-label="Chiudi armadio"
             onClick={onClose}
             className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px]"
           >
@@ -750,11 +767,17 @@ export const AvatarWardrobeModal: React.FC<AvatarWardrobeModalProps> = ({
           </div>
         )}
 
+        {saveError && (
+          <div className="mt-2 bg-[#4c0519] border-2 border-[#ff4d6d] p-2 text-lg text-[#fecdd3]">
+            ⚠ {saveError}
+          </div>
+        )}
+
         <button
           type="button"
           disabled={saving}
           onClick={() => void handleSaveAll()}
-          className="nes-btn w-full py-3 mt-3 bg-[#38e54d] text-black text-[9px]"
+          className="nes-btn w-full py-3 mt-3 bg-[#38e54d] text-black text-[9px] disabled:opacity-50"
         >
           {saving ? "SALVATAGGIO..." : "💾 SALVA ASPETTO, LOOK & TITOLO"}
         </button>

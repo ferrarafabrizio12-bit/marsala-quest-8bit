@@ -7,6 +7,7 @@ import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import crypto from "node:crypto";
 import {
+  DomainError,
   type FeedbackCategoryRecord,
   activateUserPrestige,
   addEasterEgg,
@@ -41,6 +42,22 @@ import {
   type UserRecord,
 } from "./db.js";
 import {
+  MAX_TILE_BYTES,
+  USERNAME_REGEX,
+  UUID_REGEX,
+  clampAccuracy,
+  computeSafeUnlockXp,
+  isOriginAllowed,
+  isPlainObject,
+  isValidClientPhotoDataUrl,
+  isValidCoordComponent,
+  isValidImageBuffer,
+  parseAllowedOrigins,
+  parseValidMarsalaTile,
+  sanitizeControlChars,
+  validateSecurityEnv,
+} from "./security.js";
+import {
   type CardEdition,
   EASTER_EGGS,
   MARSALA_POIS,
@@ -69,12 +86,6 @@ app.disable("x-powered-by");
 const PORT = Number(process.env.PORT) || 3001;
 const IS_PROD = process.env.NODE_ENV === "production";
 const FEEDBACK_COOLDOWN_MS = 12 * 60 * 60 * 1000;
-const MAX_PHOTO_DATA_URL_LENGTH = 1_800_000;
-const SAFE_RASTER_DATA_URL_REGEX =
-  /^data:image\/(?:jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
-const USERNAME_REGEX = /^[a-zA-Z0-9._-]+$/;
-const UUID_REGEX =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const DUMMY_BCRYPT_HASH = bcrypt.hashSync(crypto.randomUUID(), 10);
 
 let leaderboardCache: { data: unknown[]; expiresAt: number } | null = null;
@@ -86,40 +97,33 @@ const JWT_SECRET =
   process.env.JWT_SECRET ||
   (IS_PROD ? "" : "dev-only-lilibeo-secret-not-for-prod");
 
-if (!JWT_SECRET) {
-  throw new Error("JWT_SECRET è obbligatoria in produzione.");
-}
-if (IS_PROD && JWT_SECRET.length < 32) {
-  console.warn(
-    "[SECURITY WARN] JWT_SECRET è corta: usa una chiave casuale di almeno 32 caratteri.",
-  );
+const { warnings: envWarnings } = validateSecurityEnv({
+  isProd: IS_PROD,
+  jwtSecret: JWT_SECRET,
+  frontendUrl: process.env.FRONTEND_URL,
+  superuserUsername: process.env.SUPERUSER_USERNAME,
+  superuserPassword: process.env.SUPERUSER_PASSWORD,
+});
+for (const warning of envWarnings) {
+  console.warn(`[SECURITY WARN] ${warning}`);
 }
 
-const allowedOrigins = (process.env.FRONTEND_URL || "http://localhost:5173")
-  .split(",")
-  .map((o) => o.trim().replace(/\/+$/, ""))
-  .filter(Boolean);
-
-const isLocalNetworkOrigin = (origin: string): boolean =>
-  /^https?:\/\/(localhost|127\.0\.0\.1|192\.168\.\d{1,3}\.\d{1,3}|10\.\d{1,3}\.\d{1,3}\.\d{1,3})(:\d+)?$/.test(
-    origin,
-  );
+const allowedOrigins = parseAllowedOrigins(process.env.FRONTEND_URL);
 
 app.use(
   helmet({
     crossOriginResourcePolicy: { policy: "cross-origin" },
+    referrerPolicy: { policy: "strict-origin-when-cross-origin" },
+    hsts: IS_PROD
+      ? { maxAge: 63_072_000, includeSubDomains: true, preload: true }
+      : false,
   }),
 );
 
 app.use(
   cors({
     origin: (origin, callback) => {
-      if (!origin) return callback(null, true);
-      const normalized = origin.replace(/\/+$/, "");
-      const isAllowed = allowedOrigins.includes(normalized);
-      const isLocal = !IS_PROD && isLocalNetworkOrigin(normalized);
-
-      if (isAllowed || isLocal) {
+      if (isOriginAllowed(origin, allowedOrigins, IS_PROD)) {
         return callback(null, true);
       }
       return callback(new Error("Origine non consentita da CORS."));
@@ -135,9 +139,20 @@ app.use(express.json({ limit: "2mb" }));
 const loginLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   limit: 10,
+  skipSuccessfulRequests: true,
   standardHeaders: "draft-7",
   legacyHeaders: false,
   message: { error: "Troppi tentativi di accesso. Riprova tra 15 minuti." },
+});
+
+const accountDeleteLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+  standardHeaders: "draft-7",
+  legacyHeaders: false,
+  message: {
+    error: "Troppi tentativi di verifica password. Riprova tra 15 minuti.",
+  },
 });
 
 const registerLimiter = rateLimit({
@@ -189,6 +204,24 @@ const feedbackLimiter = rateLimit({
 
 app.use("/api", apiLimiter);
 
+function noStoreMiddleware(
+  _req: Request,
+  res: Response,
+  next: NextFunction,
+): void {
+  res.setHeader(
+    "Cache-Control",
+    "no-store, no-cache, must-revalidate, private",
+  );
+  res.setHeader("Pragma", "no-cache");
+  next();
+}
+
+app.use(
+  ["/api/auth", "/api/progress", "/api/feedback", "/api/admin", "/api/leaderboard"],
+  noStoreMiddleware,
+);
+
 interface AuthRequest extends Request {
   userId?: string;
 }
@@ -221,46 +254,6 @@ function authMiddleware(
       .status(401)
       .json({ error: "Sessione scaduta. Effettua di nuovo il login." });
   }
-}
-
-function isValidClientPhotoDataUrl(raw: unknown): raw is string {
-  if (
-    typeof raw !== "string" ||
-    raw.length === 0 ||
-    raw.length > MAX_PHOTO_DATA_URL_LENGTH ||
-    !SAFE_RASTER_DATA_URL_REGEX.test(raw)
-  ) {
-    return false;
-  }
-
-  const commaIdx = raw.indexOf(",");
-  if (commaIdx < 0) return false;
-  const headerChunk = Buffer.from(
-    raw.slice(commaIdx + 1, commaIdx + 25),
-    "base64",
-  );
-  if (headerChunk.length < 12) return false;
-
-  const isJpeg =
-    headerChunk[0] === 0xff &&
-    headerChunk[1] === 0xd8 &&
-    headerChunk[2] === 0xff;
-  const isPng =
-    headerChunk[0] === 0x89 &&
-    headerChunk[1] === 0x50 &&
-    headerChunk[2] === 0x4e &&
-    headerChunk[3] === 0x47;
-  const isWebp =
-    headerChunk[0] === 0x52 &&
-    headerChunk[1] === 0x49 &&
-    headerChunk[2] === 0x46 &&
-    headerChunk[3] === 0x46 &&
-    headerChunk[8] === 0x57 &&
-    headerChunk[9] === 0x45 &&
-    headerChunk[10] === 0x42 &&
-    headerChunk[11] === 0x50;
-
-  return isJpeg || isPng || isWebp;
 }
 
 function computeEggXp(easterEggs: string[]): number {
@@ -384,53 +377,41 @@ function buildSvgFallbackCard(
 // --- CACHE & PROXY TASSELLI OPENSTREETMAP PER CARTOLINA DI VIAGGIO ---
 const tileCache = new Map<string, { buf: Buffer; contentType: string }>();
 
-function isValidMarsalaTile(z: number, x: number, y: number): boolean {
-  if (!Number.isInteger(z) || !Number.isInteger(x) || !Number.isInteger(y))
-    return false;
-  if (z < 10 || z > 16) return false;
-  const n = Math.pow(2, z);
-  if (x < 0 || x >= n || y < 0 || y >= n) return false;
-
-  const tileLng = (x / n) * 360 - 180;
-  const latRad = Math.atan(Math.sinh(Math.PI * (1 - (2 * y) / n)));
-  const tileLat = (latRad * 180) / Math.PI;
-
-  return (
-    tileLng >= 11.8 && tileLng <= 13.0 && tileLat >= 37.4 && tileLat <= 38.2
-  );
-}
-
-function isValidImageBuffer(buf: Buffer): boolean {
-  if (buf.length < 100) return false;
-  const isPng =
-    buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47;
-  const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
-  return isPng || isJpeg;
-}
-
 function setTileHeaders(res: Response, contentType: string): void {
   res.setHeader("Access-Control-Allow-Origin", "*");
   res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.setHeader("X-Content-Type-Options", "nosniff");
   res.setHeader("Vary", "Origin");
   res.setHeader("Content-Type", contentType);
-  res.setHeader("Cache-Control", "public, max-age=3600");
+  res.setHeader("Cache-Control", "public, max-age=86400");
 }
+
+app.get("/", (_req: Request, res: Response) => {
+  res.json({
+    service: "marsala-quest-8bit-api",
+    status: "ok",
+    version: APP_VERSION,
+  });
+});
 
 app.get(
   "/api/map-tile/:z/:x/:yPng",
   tileLimiter,
   async (req: Request, res: Response) => {
-    const z = Number(req.params.z);
-    const x = Number(req.params.x);
-    const y = Number(String(req.params.yPng || "").replace(/\.png$/i, ""));
+    const parsed = parseValidMarsalaTile(
+      req.params.z,
+      req.params.x,
+      req.params.yPng,
+    );
 
-    if (!isValidMarsalaTile(z, x, y)) {
+    if (!parsed) {
       res
         .status(400)
         .json({ error: "Coordinate tassello fuori area Marsala." });
       return;
     }
 
+    const { z, x, y } = parsed;
     const key = `osm-v4:${z}/${x}/${y}`;
     const cached = tileCache.get(key);
     if (cached) {
@@ -451,22 +432,26 @@ app.get(
     ];
 
     for (const url of sources) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 3500);
       try {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 3500);
         const upstream = await fetch(url, {
           signal: controller.signal,
           headers: {
             "User-Agent":
-              "MarsalaQuest8Bit/1.0 (https://marsala-quest-8bit.vercel.app)",
+              "MarsalaQuest8Bit/1.2 (https://marsala-quest-8bit.vercel.app)",
             Accept: "image/png,image/jpeg,image/*;q=0.9",
           },
         });
-        clearTimeout(timer);
 
         if (!upstream.ok) continue;
         const contentType = upstream.headers.get("content-type") || "image/png";
         if (!contentType.startsWith("image/")) continue;
+
+        const contentLengthHeader = Number(
+          upstream.headers.get("content-length") || 0,
+        );
+        if (contentLengthHeader > MAX_TILE_BYTES) continue;
 
         const arrBuf = await upstream.arrayBuffer();
         const buf = Buffer.from(arrBuf);
@@ -483,6 +468,8 @@ app.get(
         return;
       } catch {
         // Prova il server OSM successivo
+      } finally {
+        clearTimeout(timer);
       }
     }
 
@@ -514,6 +501,11 @@ app.post(
   registerLimiter,
   async (req: Request, res: Response) => {
     try {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+
       const {
         username,
         password,
@@ -522,17 +514,16 @@ app.post(
         hairColor,
         hairStyle,
         beard,
-      } = req.body as {
-        username?: string;
-        password?: string;
-        gender?: string;
-        skinTone?: string;
-        hairColor?: string;
-        hairStyle?: string;
-        beard?: string;
-      };
+      } = req.body;
 
-      const cleanUser = (username || "").trim();
+      if (typeof username !== "string" || typeof password !== "string") {
+        res.status(400).json({
+          error: "Username e password devono essere stringhe valide.",
+        });
+        return;
+      }
+
+      const cleanUser = username.trim();
 
       if (
         cleanUser.length < 3 ||
@@ -545,7 +536,7 @@ app.post(
         });
         return;
       }
-      if (!password || password.length < 6 || password.length > 100) {
+      if (password.length < 6 || password.length > 100) {
         res.status(400).json({ error: "Password tra 6 e 100 caratteri." });
         return;
       }
@@ -609,11 +600,17 @@ app.post(
   loginLimiter,
   async (req: Request, res: Response) => {
     try {
-      const { username, password } = req.body as {
-        username?: string;
-        password?: string;
-      };
-      const cleanUser = (username || "").trim();
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+      const { username, password } = req.body;
+      if (typeof username !== "string" || typeof password !== "string") {
+        await bcrypt.compare("invalid", DUMMY_BCRYPT_HASH);
+        res.status(401).json({ error: "Username o password non validi." });
+        return;
+      }
+      const cleanUser = username.trim();
 
       if (
         !cleanUser ||
@@ -621,6 +618,7 @@ app.post(
         !password ||
         password.length > 100
       ) {
+        await bcrypt.compare(password.slice(0, 72) || "x", DUMMY_BCRYPT_HASH);
         res.status(401).json({ error: "Username o password non validi." });
         return;
       }
@@ -759,8 +757,13 @@ app.patch(
         return;
       }
 
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+
       const titleId = sanitizeTitleId(
-        (req.body as { titleId?: string }).titleId,
+        typeof req.body.titleId === "string" ? req.body.titleId : undefined,
       );
       const titleDef = getTitleById(titleId);
 
@@ -844,6 +847,7 @@ app.patch(
 app.delete(
   "/api/auth/account",
   authMiddleware,
+  accountDeleteLimiter,
   async (req: AuthRequest, res: Response) => {
     try {
       const user = await findUserById(req.userId!);
@@ -859,7 +863,12 @@ app.delete(
         return;
       }
 
-      const { password } = req.body as { password?: string };
+      if (!isPlainObject(req.body) || typeof req.body.password !== "string") {
+        res.status(400).json({ error: "Inserisci la password per confermare." });
+        return;
+      }
+
+      const { password } = req.body;
       if (
         !password ||
         password.length > 100 ||
@@ -922,12 +931,13 @@ app.post(
         totalXp: computeTotalXp({}, easterEggs, updatedUser.bonusXp),
       });
     } catch (err) {
+      if (err instanceof DomainError) {
+        res.status(err.statusCode).json({ error: err.message });
+        return;
+      }
       console.error("[PRESTIGE ERROR]", err);
       res.status(500).json({
-        error:
-          err instanceof Error
-            ? err.message
-            : "Errore durante l’attivazione del Prestigio.",
+        error: "Errore durante l’attivazione del Prestigio.",
       });
     }
   },
@@ -945,15 +955,18 @@ app.post(
         return;
       }
 
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+
       const { poiId, lat, lng, accuracy, photoDataUrl, requestedEdition } =
-        req.body as {
-          poiId?: string;
-          lat?: number;
-          lng?: number;
-          accuracy?: number;
-          photoDataUrl?: string;
-          requestedEdition?: string;
-        };
+        req.body;
+
+      if (typeof poiId !== "string") {
+        res.status(400).json({ error: "Punto di interesse non valido." });
+        return;
+      }
 
       const poi = MARSALA_POIS.find((p) => p.id === poiId);
       if (!poi) {
@@ -962,14 +975,12 @@ app.post(
       }
 
       const hasValidPhoto = isValidClientPhotoDataUrl(photoDataUrl);
+      const validCoords =
+        isValidCoordComponent(lat, -90, 90) &&
+        isValidCoordComponent(lng, -180, 180);
 
       if (!user.isSuperuser) {
-        if (
-          typeof lat !== "number" ||
-          typeof lng !== "number" ||
-          !Number.isFinite(lat) ||
-          !Number.isFinite(lng)
-        ) {
+        if (!validCoords) {
           res.status(400).json({ error: "Coordinate GPS reali obbligatorie." });
           return;
         }
@@ -981,9 +992,15 @@ app.post(
           return;
         }
 
+        const safeAccuracy = clampAccuracy(accuracy);
         const requiredRadius = getEffectiveUnlockRadius(poi, user.prestige);
-        const gpsMargin = Math.min(Math.max(accuracy || 0, 0), 45);
-        const distance = haversineMeters(lat, lng, poi.lat, poi.lng);
+        const gpsMargin = Math.min(safeAccuracy, 45);
+        const distance = haversineMeters(
+          lat as number,
+          lng as number,
+          poi.lat,
+          poi.lng,
+        );
 
         if (distance > requiredRadius + gpsMargin) {
           res.status(403).json({
@@ -994,10 +1011,8 @@ app.post(
         }
       }
 
-      const effectiveLat =
-        typeof lat === "number" && Number.isFinite(lat) ? lat : poi.lat;
-      const effectiveLng =
-        typeof lng === "number" && Number.isFinite(lng) ? lng : poi.lng;
+      const effectiveLat = validCoords ? (lat as number) : poi.lat;
+      const effectiveLng = validCoords ? (lng as number) : poi.lng;
       const effectivePhoto = hasValidPhoto
         ? photoDataUrl
         : buildSvgFallbackCard(poi, user.username, user.prestige > 0);
@@ -1005,19 +1020,21 @@ app.post(
       const existingSummaries = await getUserUnlockSummaries(user.id);
       const prevUnlock = existingSummaries[poi.id];
 
-      const serverEdition = getCurrentCardEdition(requestedEdition);
-      const edition: CardEdition = serverEdition;
+      const safeTheme =
+        requestedEdition === "sunset" ||
+        requestedEdition === "night" ||
+        requestedEdition === "gameboy" ||
+        requestedEdition === "default"
+          ? requestedEdition
+          : undefined;
+      const edition: CardEdition = getCurrentCardEdition(safeTheme);
 
-      const baseXp =
-        user.prestige > 0
-          ? Math.round(poi.xp * (1 + user.prestige * 0.25))
-          : poi.xp;
-      const isNewSpecialEdition =
-        edition !== "standard" &&
-        (!prevUnlock || prevUnlock.edition !== edition);
-      const editionBonusXp = isNewSpecialEdition ? 50 : 0;
-      const earnedXp =
-        Math.max(prevUnlock?.xpEarned || 0, baseXp) + editionBonusXp;
+      const { earnedXp, editionBonusXp } = computeSafeUnlockXp({
+        poiBaseXp: poi.xp,
+        prestige: user.prestige,
+        prevXpEarned: prevUnlock?.xpEarned,
+        edition,
+      });
       const isHolo = user.prestige > 0;
 
       const unlock = await upsertUnlock(user.id, {
@@ -1025,7 +1042,7 @@ app.post(
         photoDataUrl: effectivePhoto,
         lat: effectiveLat,
         lng: effectiveLng,
-        accuracy: Number.isFinite(accuracy) ? Math.round(accuracy!) : 0,
+        accuracy: clampAccuracy(accuracy),
         xpEarned: earnedXp,
         isHolo,
         edition,
@@ -1173,11 +1190,22 @@ app.post(
         return;
       }
 
-      const { poiId, all } = req.body as { poiId?: string; all?: boolean };
-      if (all) {
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+
+      const { poiId, all } = req.body;
+      if (all === true) {
         await deleteAllUnlocks(user.id);
-      } else if (poiId) {
+      } else if (
+        typeof poiId === "string" &&
+        MARSALA_POIS.some((p) => p.id === poiId)
+      ) {
         await deleteUnlock(user.id, poiId);
+      } else {
+        res.status(400).json({ error: "Punto di interesse non valido." });
+        return;
       }
 
       const [unlocks, easterEggs] = await Promise.all([
@@ -1211,18 +1239,49 @@ app.post(
         return;
       }
 
-      const { eggId } = req.body as { eggId?: string };
+      if (!isPlainObject(req.body) || typeof req.body.eggId !== "string") {
+        res.status(400).json({ error: "Segreto non valido." });
+        return;
+      }
+
+      const { eggId } = req.body;
       const egg = EASTER_EGGS.find((e) => e.id === eggId);
       if (!egg) {
         res.status(404).json({ error: "Easter egg inesistente." });
         return;
       }
 
+      const unlockSummaries = await getUserUnlockSummaries(user.id);
+      if (!user.isSuperuser) {
+        if (egg.id === "woodhouse-1773") {
+          const wineries = [
+            "cantine-florio",
+            "cantine-pellegrino",
+            "cantine-donnafugata",
+          ];
+          if (!wineries.every((id) => Boolean(unlockSummaries[id]))) {
+            res.status(403).json({
+              error:
+                "Sblocca prima tutte e 3 le Cantine Storiche per questo segreto.",
+            });
+            return;
+          }
+        } else if (egg.id === "custode-cassaro") {
+          const centroIds = MARSALA_POIS.filter(
+            (p) => p.category === "CENTRO_STORICO",
+          ).map((p) => p.id);
+          if (!centroIds.every((id) => Boolean(unlockSummaries[id]))) {
+            res.status(403).json({
+              error:
+                "Sblocca prima tutti i luoghi del Centro Storico per questo segreto.",
+            });
+            return;
+          }
+        }
+      }
+
       const isNew = await addEasterEgg(user.id, egg.id);
-      const [unlockSummaries, easterEggs] = await Promise.all([
-        getUserUnlockSummaries(user.id),
-        getUserEasterEggs(user.id),
-      ]);
+      const easterEggs = await getUserEasterEggs(user.id);
       if (isNew) invalidateLeaderboardCache();
       res.json({
         isNew,
@@ -1248,10 +1307,14 @@ app.post(
         return;
       }
 
-      const { action, eggId } = req.body as {
-        action?: "unlock" | "lock" | "unlock_all" | "lock_all";
-        eggId?: string;
-      };
+      if (!isPlainObject(req.body)) {
+        res.status(400).json({ error: "Payload non valido." });
+        return;
+      }
+
+      const { action, eggId } = req.body;
+      const validEgg =
+        typeof eggId === "string" && EASTER_EGGS.some((e) => e.id === eggId);
 
       if (action === "unlock_all") {
         await setAllEasterEggs(
@@ -1260,10 +1323,13 @@ app.post(
         );
       } else if (action === "lock_all") {
         await clearAllEasterEggs(user.id);
-      } else if (action === "unlock" && eggId) {
+      } else if (action === "unlock" && validEgg) {
         await addEasterEgg(user.id, eggId);
-      } else if (action === "lock" && eggId) {
+      } else if (action === "lock" && validEgg) {
         await removeEasterEgg(user.id, eggId);
+      } else {
+        res.status(400).json({ error: "Azione o segreto non valido." });
+        return;
       }
 
       const [unlockSummaries, easterEggs] = await Promise.all([
@@ -1326,13 +1392,13 @@ app.post(
         return;
       }
 
-      const { category, message } = req.body as {
-        category?: string;
-        message?: string;
-      };
-      const cleanMsg = (message || "")
-        .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
-        .trim();
+      if (!isPlainObject(req.body) || typeof req.body.message !== "string") {
+        res.status(400).json({ error: "Messaggio feedback non valido." });
+        return;
+      }
+
+      const { category, message } = req.body;
+      const cleanMsg = sanitizeControlChars(message).trim();
       if (cleanMsg.length < 5) {
         res
           .status(400)
@@ -1409,7 +1475,7 @@ app.patch(
         res.status(400).json({ error: "ID feedback non valido." });
         return;
       }
-      const isRead = Boolean((req.body as { isRead?: boolean }).isRead);
+      const isRead = isPlainObject(req.body) ? Boolean(req.body.isRead) : false;
       await setFeedbackRead(feedbackId, isRead);
       res.json({ ok: true });
     } catch (err) {
@@ -1536,6 +1602,9 @@ initDb()
 
     process.on("SIGTERM", () => shutdown("SIGTERM"));
     process.on("SIGINT", () => shutdown("SIGINT"));
+    process.on("unhandledRejection", (reason) => {
+      console.error("[UNHANDLED REJECTION]", reason);
+    });
   })
   .catch((err) => {
     console.error("[FATAL] Errore connessione PostgreSQL:", err);

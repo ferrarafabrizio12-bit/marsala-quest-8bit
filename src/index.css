@@ -17,6 +17,19 @@ body {
   background-color: #0b0e1a;
   color: #f4f1de;
   image-rendering: pixelated;
+  touch-action: manipulation;
+}
+
+button,
+a,
+input,
+textarea {
+  touch-action: manipulation;
+}
+
+:focus-visible {
+  outline: 2px solid #ffd166;
+  outline-offset: 2px;
 }
 
 .safe-top {

@@ -491,7 +491,15 @@ export const DexModal: React.FC<DexModalProps> = ({
     });
 
   return (
-    <div className="fixed inset-0 z-[1000] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Marsala-Dex e Segreti"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      className="fixed inset-0 z-[1000] bg-black/85 flex items-end sm:items-center justify-center sm:p-3"
+    >
       <div className="nes-box w-full sm:max-w-2xl h-[86dvh] sm:h-auto sm:max-h-[86dvh] flex flex-col p-3.5 safe-bottom">
         <div className="flex justify-between items-center border-b-[3px] border-[#2e3d6b] pb-2.5 mb-2.5 gap-1.5">
           <div className="flex gap-1.5 flex-1">
@@ -534,6 +542,8 @@ export const DexModal: React.FC<DexModalProps> = ({
             </button>
           </div>
           <button
+            type="button"
+            aria-label="Chiudi Marsala-Dex"
             onClick={onClose}
             className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px] shrink-0"
           >
@@ -891,13 +901,23 @@ export const LeaderboardModal: React.FC<LeaderboardModalProps> = ({
   currentUsername,
   onClose,
 }) => (
-  <div className="fixed inset-0 z-[1000] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
+  <div
+    role="dialog"
+    aria-modal="true"
+    aria-label="Classifica High Scores"
+    onClick={(e) => {
+      if (e.target === e.currentTarget) onClose();
+    }}
+    className="fixed inset-0 z-[1000] bg-black/85 flex items-end sm:items-center justify-center sm:p-3"
+  >
     <div className="nes-box-gold w-full sm:max-w-lg max-h-[82dvh] flex flex-col p-4 safe-bottom">
       <div className="flex justify-between items-center border-b-[3px] border-[#2e3d6b] pb-3 mb-3">
         <h3 className="font-pixel text-[10px] sm:text-xs text-[#ffd166]">
           🏆 HIGH SCORES • LILIBEO
         </h3>
         <button
+          type="button"
+          aria-label="Chiudi classifica"
           onClick={onClose}
           className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px]"
         >

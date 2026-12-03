@@ -235,7 +235,16 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
   const unreadCount = inbox.filter((f) => !f.isRead).length;
 
   return (
-    <div className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Feedback e Informazioni"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !sending && !deletingAccount)
+          onClose();
+      }}
+      className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3"
+    >
       <div className="nes-box-gold w-full sm:max-w-lg max-h-[88dvh] flex flex-col p-4 safe-bottom">
         {/* Header con Tabs */}
         <div className="flex justify-between items-center border-b-[3px] border-[#2e3d6b] pb-2.5 mb-3 gap-1.5">
@@ -288,6 +297,7 @@ export const InfoFeedbackModal: React.FC<InfoFeedbackModalProps> = ({
 
           <button
             type="button"
+            aria-label="Chiudi finestra informazioni"
             onClick={onClose}
             className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px] shrink-0"
           >

@@ -344,12 +344,13 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
     : existingUnlock?.edition || activeEdition;
 
   const isHoloCard = Boolean(existingUnlock?.isHolo) || prestige > 0;
-  const isNewSpecialEdition =
-    activeEdition !== "standard" &&
-    (!existingUnlock || existingUnlock.edition !== activeEdition);
-
   const baseXp =
     prestige > 0 ? Math.round(poi.xp * (1 + prestige * 0.25)) : poi.xp;
+  const isNewSpecialEdition =
+    activeEdition !== "standard" &&
+    (!existingUnlock ||
+      (existingUnlock.edition !== activeEdition &&
+        existingUnlock.xpEarned <= baseXp));
   const potentialXp = baseXp + (isNewSpecialEdition ? 50 : 0);
 
   const distance =
@@ -421,18 +422,43 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
     const file = e.target.files?.[0];
     e.target.value = "";
     if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      if (typeof reader.result === "string") {
+    if (file.type && !file.type.startsWith("image/")) {
+      setError("Seleziona un file immagine valido (JPEG, PNG o WebP).");
+      return;
+    }
+
+    const objectUrl = URL.createObjectURL(file);
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const MAX_DIM = 1280;
+        const scale = Math.min(1, MAX_DIM / Math.max(img.width, img.height));
+        const targetW = Math.max(1, Math.round(img.width * scale));
+        const targetH = Math.max(1, Math.round(img.height * scale));
+        const tmp = document.createElement("canvas");
+        tmp.width = targetW;
+        tmp.height = targetH;
+        const tctx = tmp.getContext("2d");
+        if (!tctx) {
+          setError("Impossibile elaborare questa foto. Riprova a scattare.");
+          return;
+        }
+        tctx.drawImage(img, 0, 0, targetW, targetH);
+        const normalizedDataUrl = tmp.toDataURL("image/jpeg", 0.9);
         sound8bit.click();
-        setRawPhoto(reader.result);
+        setRawPhoto(normalizedDataUrl);
         setError(null);
+      } catch {
+        setError("Errore durante l'elaborazione della foto dal dispositivo.");
+      } finally {
+        URL.revokeObjectURL(objectUrl);
       }
     };
-    reader.onerror = () => {
+    img.onerror = () => {
+      URL.revokeObjectURL(objectUrl);
       setError("Errore durante la lettura della foto dal dispositivo.");
     };
-    reader.readAsDataURL(file);
+    img.src = objectUrl;
   };
 
   const handleConfirm = async () => {
@@ -507,7 +533,15 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={poi.name}
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !submitting) onClose();
+      }}
+      className="fixed inset-0 z-[1050] bg-black/85 flex items-end sm:items-center justify-center sm:p-3"
+    >
       <div
         className={`w-full sm:max-w-lg max-h-[90dvh] overflow-y-auto p-4 safe-bottom ${
           isHoloCard ? "nes-box-gold holo-card" : "nes-box-gold"
@@ -541,6 +575,8 @@ export const CameraCardModal: React.FC<CameraCardModalProps> = ({
             </h2>
           </div>
           <button
+            type="button"
+            aria-label="Chiudi scheda luogo"
             onClick={onClose}
             className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px] shrink-0"
           >

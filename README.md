@@ -5,7 +5,7 @@
 </p>
 
 <p align="center">
-  <strong>v1.1.0</strong> • Web App Mobile-First di Esplorazione Urbana Geolocalizzata in Stile 8-Bit
+  <strong>v1.2.0</strong> • Web App Mobile-First di Esplorazione Urbana Geolocalizzata in Stile 8-Bit
 </p>
 
 **Marsala Quest 8-Bit** è una web app interattiva in stile **NES / 8-Bit** ambientata a **Marsala (TP), Sicilia**.  
@@ -72,11 +72,11 @@ Esplora dal vivo la città dall'antico promontorio di **Capo Boeo** fino al **Ce
 
 L'app è configurata per la pubblicazione su web con protezioni lato server e lato client:
 
-- **HTTP Security Headers & Caching:** `helmet` sul backend Express e intestazioni dedicate in `vercel.json` (`Content-Security-Policy`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Referrer-Policy`, `Permissions-Policy` limitata a `camera=(self)` e `geolocation=(self)`), rewrite SPA e cache immutabile per gli asset statici.
-- **Rate Limiting (`express-rate-limit`):** limiti per IP su login (`10 / 15 min`), registrazione (`5 / ora`), salvataggio Card (`30 / 5 min`), feedback (`10 / 15 min`), API generali (`120 / min`) e proxy tasselli mappa (`180 / min`).
-- **CORS restrittivo:** in produzione sono autorizzate esclusivamente le origini dichiarate in `FRONTEND_URL`.
-- **Validazione payload & immagini:** limite JSON a `2 MB`, validazione UUID rigorosa su token JWT e parametri admin, algoritmo `HS256` esplicito e verifica server-side dei magic bytes (`JPEG`, `PNG`, `WebP`) oltre al prefisso Data URL per impedire upload non validi o SVG malevoli.
-- **Autenticazione, DB & Performance:** password hashate con `bcryptjs` (verifica a tempo costante su login), sessioni firmate via JWT (`jsonwebtoken`), transazioni atomiche per Daily Bounty e Prestigio, query leggere senza payload fotografici sui controlli di stato, classifica top 20 calcolata in SQL con cache breve e proxy OSM LRU.
+- **HTTP Security Headers & Caching:** `helmet` sul backend Express (HSTS, Referrer-Policy, `Cache-Control: no-store` su tutte le API autenticate/private) e intestazioni dedicate in `vercel.json` (`Content-Security-Policy` con `worker-src`/`manifest-src`, `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options: DENY`, `Cross-Origin-Opener-Policy`, `X-Permitted-Cross-Domain-Policies`, `Referrer-Policy`, `Permissions-Policy` limitata a `camera=(self)` e `geolocation=(self)`), rewrite SPA e cache immutabile per gli asset statici.
+- **Rate Limiting (`express-rate-limit`):** limiti per IP su login (`10 / 15 min`, escludendo i login riusciti), eliminazione account (`5 / 15 min`), registrazione (`5 / ora`), salvataggio Card (`30 / 5 min`), feedback (`10 / 15 min`), API generali (`120 / min`) e proxy tasselli mappa (`180 / min`).
+- **CORS & Env Validation:** in produzione sono autorizzate esclusivamente le origini dichiarate in `FRONTEND_URL`; all'avvio il server verifica la robustezza di `JWT_SECRET` (bloccando segreti mancanti, corti o segnaposto) e segnala eventuali configurazioni insicure.
+- **Validazione payload, Anti-Farming & Anti-Race:** limite JSON a `2 MB`, validazione rigorosa dei tipi su ogni body (`isPlainObject` / stringhe / coordinate WGS84), calcolo XP protetto contro farming tra edizioni orarie, blocco dei segreti milestone via API diretta senza POI sbloccati, transazioni PostgreSQL con `FOR UPDATE` sul Prestigio, validazione UUID e verifica server-side dei magic bytes (`JPEG`, `PNG`, `WebP`) sulle foto.
+- **Autenticazione, DB & Performance:** password hashate con `bcryptjs` (verifica a tempo costante su login), sessioni firmate via JWT (`HS256`) con logout automatico su `401`, timeout query PostgreSQL (`15s`), transazioni atomiche per Daily Bounty e Prestigio, classifica top 20 calcolata in SQL con cache breve, downscaling fotografico lato client (`1280px`) e proxy OSM LRU con limite dimensione e timeout.
 - **Privacy & Controllo Dati:** la posizione GPS viene utilizzata esclusivamente a schermo aperto per navigazione e verifica sblocco dei luoghi (nessun tracciamento in background), le foto scattate vengono ricomposte su `<canvas>` senza metadati EXIF originali e ogni giocatore può eliminare autonomamente il proprio account e tutti i dati associati dalla sezione `ℹ️`.
 
 ---
@@ -109,9 +109,13 @@ marsala-quest-8bit/
 │   ├── pois.ts                           # 20 POI di Marsala, 9 segreti, edizioni orarie e calcoli GPS
 │   └── version.ts                        # Versione centralizzata dell'app (SemVer)
 ├── server/
-│   ├── db.ts                             # Pool PostgreSQL, migrazioni automatiche, indici e query
+│   ├── db.ts                             # Pool PostgreSQL, migrazioni automatiche, indici e query atomiche
 │   ├── index.ts                          # API REST Express, sicurezza, rate limit, auth JWT e proxy OSM
-│   └── schema.sql                        # Schema SQL completo (users, unlocks, easter_eggs, feedbacks)
+│   ├── schema.sql                        # Schema SQL completo (users, unlocks, easter_eggs, feedbacks)
+│   └── security.ts                       # Validatori payload, magic bytes, CORS, env check e anti-farming XP
+├── tests/
+│   ├── game-logic.test.ts                # Test unitari su POI, edizioni orarie, cosmetici e titoli
+│   └── security.test.ts                  # Test unitari di sicurezza su upload, tile proxy, XP e CORS
 ├── src/
 │   ├── components/
 │   │   ├── AuthScreen.tsx                # Login/Registrazione con occhietto password e creatore avatar live
@@ -203,9 +207,11 @@ npx tsx watch server/index.ts
 npm run dev
 ```
 
-### 5. Build di Produzione
+### 5. Verifica, Test e Build di Produzione
 
 ```bash
+npm run typecheck
+npm test
 npm run build
 ```
 

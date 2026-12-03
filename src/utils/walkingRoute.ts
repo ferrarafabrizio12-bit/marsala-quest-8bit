@@ -43,6 +43,21 @@ export async function fetchWalkingRoute(
   toLat: number,
   toLng: number,
 ): Promise<WalkingRouteData> {
+  if (
+    !Number.isFinite(fromLat) ||
+    !Number.isFinite(fromLng) ||
+    !Number.isFinite(toLat) ||
+    !Number.isFinite(toLng)
+  ) {
+    return {
+      coordinates: [],
+      distanceMeters: 0,
+      durationMinutes: 1,
+      nextWaypoint: [toLat, toLng],
+      isStreetRoute: false,
+    };
+  }
+
   const now = Date.now();
   if (
     routeCache &&
@@ -67,17 +82,32 @@ export async function fetchWalkingRoute(
     };
   }
 
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    const straightDist = Math.round(
+      haversineMeters(fromLat, fromLng, toLat, toLng),
+    );
+    return {
+      coordinates: [
+        [fromLat, fromLng],
+        [toLat, toLng],
+      ],
+      distanceMeters: straightDist,
+      durationMinutes: Math.max(1, Math.round(straightDist / 78)),
+      nextWaypoint: [toLat, toLng],
+      isStreetRoute: false,
+    };
+  }
+
   const endpoints = [
     `https://routing.openstreetmap.de/routed-foot/route/v1/driving/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson`,
     `https://router.project-osrm.org/route/v1/foot/${fromLng},${fromLat};${toLng},${toLat}?overview=full&geometries=geojson`,
   ];
 
   for (const url of endpoints) {
+    const controller = new AbortController();
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(url, { signal: controller.signal });
-      clearTimeout(timeout);
 
       if (!res.ok) continue;
       const json = (await res.json()) as {
@@ -116,6 +146,8 @@ export async function fetchWalkingRoute(
       }
     } catch {
       // Prova l'endpoint successivo
+    } finally {
+      clearTimeout(timeout);
     }
   }
 

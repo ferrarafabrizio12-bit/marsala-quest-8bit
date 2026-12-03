@@ -290,7 +290,11 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({ onAuthenticated }) => {
                       }
                       value={password}
                       onChange={(e) => setPassword(e.target.value)}
-                      placeholder="Minimo 6 caratteri"
+                      placeholder={
+                        mode === "login"
+                          ? "Inserisci la tua password"
+                          : "Minimo 6 caratteri"
+                      }
                       className="w-full bg-[#090d18] border-[3px] border-[#4cc9f0] pl-3 pr-12 py-2 text-xl text-white outline-none focus:border-[#ffd166]"
                     />
                     <button

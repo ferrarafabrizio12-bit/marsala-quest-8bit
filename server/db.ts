@@ -10,21 +10,29 @@ import {
   sanitizeSuperuserOverrides,
   sanitizeTitleId,
 } from "../shared/cosmetics.js";
-import { type CardEdition, EASTER_EGGS } from "../shared/pois.js";
+import {
+  type CardEdition,
+  EASTER_EGGS,
+  MARSALA_POIS,
+} from "../shared/pois.js";
 
 const connectionString = process.env.DATABASE_URL;
 if (!connectionString) {
   throw new Error("DATABASE_URL non configurata nelle variabili d’ambiente.");
 }
 
+const useSsl =
+  !connectionString.includes("localhost") &&
+  !connectionString.includes("127.0.0.1") &&
+  !connectionString.includes("sslmode=disable");
+
 const pool = new Pool({
   connectionString,
   max: 10,
   idleTimeoutMillis: 30_000,
   connectionTimeoutMillis: 10_000,
-  ssl: connectionString.includes("localhost")
-    ? false
-    : { rejectUnauthorized: false },
+  statement_timeout: 15_000,
+  ssl: useSsl ? { rejectUnauthorized: false } : false,
 });
 
 pool.on("error", (err) => {
@@ -358,6 +366,16 @@ export async function updateSuperuserOverrides(
   );
 }
 
+export class DomainError extends Error {
+  constructor(
+    public readonly statusCode: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "DomainError";
+  }
+}
+
 export async function activateUserPrestige(
   userId: string,
 ): Promise<UserRecord> {
@@ -365,11 +383,40 @@ export async function activateUserPrestige(
   try {
     await client.query("BEGIN");
 
-    const xpRes = await client.query<{ earned: number }>(
-      `SELECT COALESCE(SUM(xp_earned), 0)::int AS earned FROM unlocks WHERE user_id = $1`,
+    const lockedUserRes = await client.query<{
+      prestige: number | null;
+      is_superuser: boolean | null;
+    }>(
+      `SELECT prestige, is_superuser FROM users WHERE id = $1 FOR UPDATE`,
       [userId],
     );
+    const lockedUser = lockedUserRes.rows[0];
+    if (!lockedUser) {
+      throw new DomainError(404, "Utente non trovato.");
+    }
+
+    const currentPrestige = Math.max(0, Number(lockedUser.prestige || 0));
+    if (currentPrestige >= MAX_PRESTIGE) {
+      throw new DomainError(
+        400,
+        `Hai già raggiunto il livello massimo di Prestigio (★P${MAX_PRESTIGE})!`,
+      );
+    }
+
+    const xpRes = await client.query<{ cnt: number; earned: number }>(
+      `SELECT COUNT(*)::int AS cnt, COALESCE(SUM(xp_earned), 0)::int AS earned
+       FROM unlocks WHERE user_id = $1`,
+      [userId],
+    );
+    const unlockedCount = Number(xpRes.rows[0]?.cnt || 0);
     const earnedPoiXp = Number(xpRes.rows[0]?.earned || 0);
+
+    if (!lockedUser.is_superuser && unlockedCount < MARSALA_POIS.length) {
+      throw new DomainError(
+        403,
+        `Devi prima completare tutti i ${MARSALA_POIS.length} luoghi di Marsala per attivare il Prestigio!`,
+      );
+    }
 
     await client.query(`DELETE FROM unlocks WHERE user_id = $1`, [userId]);
 
@@ -384,7 +431,10 @@ export async function activateUserPrestige(
 
     await client.query("COMMIT");
     if (!userRes.rows[0]) {
-      throw new Error("Utente non trovato durante attivazione Prestigio.");
+      throw new DomainError(
+        404,
+        "Utente non trovato durante attivazione Prestigio.",
+      );
     }
     return mapUserRow(userRes.rows[0]);
   } catch (err) {

@@ -21,7 +21,13 @@ import {
   getTitleById,
   hasCompletedMaxPrestige,
 } from "../shared/cosmetics";
-import { api, getStoredToken, setStoredToken } from "./services/api";
+import {
+  ApiError,
+  api,
+  getStoredToken,
+  setOnUnauthorized,
+  setStoredToken,
+} from "./services/api";
 import { useRealGps } from "./hooks/useRealGps";
 import {
   isLilibeoNightHour,
@@ -133,8 +139,22 @@ export default function App() {
   );
 
   const [theme, setTheme] = useState<RetroTheme>("default");
-  const [crtEnabled, setCrtEnabled] = useState(true);
-  const [muted, setMuted] = useState(false);
+  const [crtEnabled, setCrtEnabled] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem("marsala_crt") !== "0";
+    } catch {
+      return true;
+    }
+  });
+  const [muted, setMuted] = useState<boolean>(() => {
+    try {
+      const isMuted = localStorage.getItem("marsala_muted") === "1";
+      sound8bit.muted = isMuted;
+      return isMuted;
+    } catch {
+      return false;
+    }
+  });
   const [toast, setToast] = useState<string | null>(null);
 
   const [showShips1860, setShowShips1860] = useState(false);
@@ -147,6 +167,11 @@ export default function App() {
   const radarTapsRef = useRef(0);
   const progressTapsRef = useRef(0);
   const fitMapTapsRef = useRef(0);
+  const toastTimerRef = useRef<number | null>(null);
+  const syncPulseTimerRef = useRef<number | null>(null);
+  const shipsTimerRef = useRef<number | null>(null);
+  const punicTimerRef = useRef<number | null>(null);
+  const kitesTimerRef = useRef<number | null>(null);
 
   const gps = useRealGps(Boolean(user));
   const unlockedCount = Object.keys(unlocks).length;
@@ -170,46 +195,103 @@ export default function App() {
   }, []);
 
   const showToast = useCallback((msg: string) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast(msg);
-    setTimeout(() => setToast((prev) => (prev === msg ? null : prev)), 4800);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4800);
   }, []);
 
-  const loadProgress = useCallback(async () => {
-    setBootError(null);
-    const timer = setTimeout(() => setSlowBoot(true), 3000);
-    try {
-      const data = await api.getProgress();
-      setUser(data.user);
-      setUnlocks(data.unlocks);
-      setEasterEggs(data.easterEggs);
-      setDailyBounty(
-        data.dailyBounty ??
-          buildFallbackDailyBounty(
-            data.user.lastBountyDate,
-            data.user.bountyStreak,
-          ),
-      );
-      setTotalXp(data.totalXp);
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "";
-      const isAuthFailure =
-        /token|sessione|login|utente non trovato|non valida|401|404/i.test(
-          msg,
-        );
-      if (isAuthFailure) {
-        setStoredToken(null);
-        setUser(null);
-      } else {
-        setBootError(
-          msg || "Impossibile contattare il server. Controlla la connessione.",
-        );
-      }
-    } finally {
-      clearTimeout(timer);
-      setSlowBoot(false);
-      setBooting(false);
-    }
+  const clearUserSession = useCallback(() => {
+    setStoredToken(null);
+    setUser(null);
+    setUnlocks({});
+    setEasterEggs([]);
+    setDailyBounty(buildFallbackDailyBounty());
+    setNavTargetPoi(null);
+    setWalkingRoute(null);
+    setTotalXp(0);
+    setSelectedPoi(null);
+    setShowDex(false);
+    setShowWardrobe(false);
+    setShowPostcard(false);
+    setShowLeaderboard(false);
+    setShowMedal(false);
+    setShowPrestigeConfirm(false);
+    setShowTutorial(false);
+    setShowInfoModal(false);
+    setTheme("default");
   }, []);
+
+  useEffect(() => {
+    setOnUnauthorized((msg) => {
+      clearUserSession();
+      showToast(`🔑 ${msg || "Sessione scaduta. Effettua di nuovo il login."}`);
+    });
+    return () => setOnUnauthorized(null);
+  }, [clearUserSession, showToast]);
+
+  useEffect(() => {
+    return () => {
+      [
+        toastTimerRef,
+        syncPulseTimerRef,
+        shipsTimerRef,
+        punicTimerRef,
+        kitesTimerRef,
+      ].forEach((ref) => {
+        if (ref.current !== null) window.clearTimeout(ref.current);
+      });
+    };
+  }, []);
+
+  const loadProgress = useCallback(
+    async (hasActiveUser = false) => {
+      setBootError(null);
+      const timer = setTimeout(() => setSlowBoot(true), 3000);
+      try {
+        const data = await api.getProgress();
+        setUser(data.user);
+        setUnlocks(data.unlocks);
+        setEasterEggs(data.easterEggs);
+        setDailyBounty(
+          data.dailyBounty ??
+            buildFallbackDailyBounty(
+              data.user.lastBountyDate,
+              data.user.bountyStreak,
+            ),
+        );
+        setTotalXp(data.totalXp);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "";
+        const isAuthFailure =
+          (err instanceof ApiError &&
+            (err.status === 401 || err.status === 404)) ||
+          /token|sessione|login|utente non trovato|non valida|401|404/i.test(
+            msg,
+          );
+        if (isAuthFailure) {
+          clearUserSession();
+        } else if (hasActiveUser) {
+          showToast(
+            msg || "Errore sincronizzazione progressi. Riprova tra poco.",
+          );
+        } else {
+          setBootError(
+            msg || "Impossibile contattare il server. Controlla la connessione.",
+          );
+        }
+      } finally {
+        clearTimeout(timer);
+        setSlowBoot(false);
+        setBooting(false);
+      }
+    },
+    [clearUserSession, showToast],
+  );
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -355,6 +437,11 @@ export default function App() {
     const next = !muted;
     sound8bit.muted = next;
     setMuted(next);
+    try {
+      localStorage.setItem("marsala_muted", next ? "1" : "0");
+    } catch {
+      // Ignora errori storage
+    }
     if (!next) {
       sound8bit.prime();
       sound8bit.click();
@@ -363,7 +450,15 @@ export default function App() {
 
   const handleToggleCrt = () => {
     sound8bit.click();
-    setCrtEnabled((prev) => !prev);
+    setCrtEnabled((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem("marsala_crt", next ? "1" : "0");
+      } catch {
+        // Ignora errori storage
+      }
+      return next;
+    });
   };
 
   const handleTitleTap = () => {
@@ -402,7 +497,13 @@ export default function App() {
       fitMapTapsRef.current = 0;
       setShowStagnoneKites(true);
       void triggerEasterEgg("vento-stagnone");
-      setTimeout(() => setShowStagnoneKites(false), 6200);
+      if (kitesTimerRef.current !== null) {
+        window.clearTimeout(kitesTimerRef.current);
+      }
+      kitesTimerRef.current = window.setTimeout(
+        () => setShowStagnoneKites(false),
+        6200,
+      );
     }
   };
 
@@ -425,14 +526,26 @@ export default function App() {
     setShowDex(false);
     setShowShips1860(true);
     void triggerEasterEgg("sbarco-1860");
-    setTimeout(() => setShowShips1860(false), 6800);
+    if (shipsTimerRef.current !== null) {
+      window.clearTimeout(shipsTimerRef.current);
+    }
+    shipsTimerRef.current = window.setTimeout(
+      () => setShowShips1860(false),
+      6800,
+    );
   };
 
   const handleTriggerPunic = () => {
     setShowDex(false);
     setShowPunicShip(true);
     void triggerEasterEgg("nave-punica");
-    setTimeout(() => setShowPunicShip(false), 6800);
+    if (punicTimerRef.current !== null) {
+      window.clearTimeout(punicTimerRef.current);
+    }
+    punicTimerRef.current = window.setTimeout(
+      () => setShowPunicShip(false),
+      6800,
+    );
   };
 
   const handleSaveAvatar = async (nextAvatar: AvatarConfig) => {
@@ -600,7 +713,13 @@ export default function App() {
       );
     }
 
-    setTimeout(() => setJustSyncedPoiId(null), 1900);
+    if (syncPulseTimerRef.current !== null) {
+      window.clearTimeout(syncPulseTimerRef.current);
+    }
+    syncPulseTimerRef.current = window.setTimeout(
+      () => setJustSyncedPoiId(null),
+      1900,
+    );
 
     (res.newlyUnlockedEggs || []).forEach((eggId, idx) => {
       const def = EASTER_EGGS.find((e) => e.id === eggId);
@@ -629,88 +748,124 @@ export default function App() {
   const handleQuickUnlockPoi = async (poi: PoiDefinition) => {
     if (!user) return;
     sound8bit.prime();
-    const prevCount = Object.keys(unlocks).length;
-    const res = await api.unlockPoi({
-      poiId: poi.id,
-      lat: gps.lat,
-      lng: gps.lng,
-      accuracy: gps.accuracy || 0,
-      photoDataUrl: "",
-      requestedEdition: theme,
-    });
-    const nextUnlocks = { ...unlocks, [poi.id]: res.unlock };
-    const nextCount = Object.keys(nextUnlocks).length;
+    try {
+      const prevCount = Object.keys(unlocks).length;
+      const res = await api.unlockPoi({
+        poiId: poi.id,
+        lat: gps.lat,
+        lng: gps.lng,
+        accuracy: gps.accuracy || 0,
+        photoDataUrl: "",
+        requestedEdition: theme,
+      });
+      const nextUnlocks = { ...unlocks, [poi.id]: res.unlock };
+      const nextCount = Object.keys(nextUnlocks).length;
 
-    setUser(res.user);
-    setUnlocks(nextUnlocks);
-    setEasterEggs(res.easterEggs);
-    setDailyBounty(res.dailyBounty);
-    setTotalXp(res.totalXp);
+      setUser(res.user);
+      setUnlocks(nextUnlocks);
+      setEasterEggs(res.easterEggs);
+      setDailyBounty(res.dailyBounty);
+      setTotalXp(res.totalXp);
+      setJustSyncedPoiId(poi.id);
+      if (syncPulseTimerRef.current !== null) {
+        window.clearTimeout(syncPulseTimerRef.current);
+      }
+      syncPulseTimerRef.current = window.setTimeout(
+        () => setJustSyncedPoiId(null),
+        1900,
+      );
 
-    if (
-      prevCount < MARSALA_POIS.length &&
-      hasCompletedMaxPrestige(res.user.prestige, nextCount)
-    ) {
-      sound8bit.immortalPrestige5();
-    } else if (res.bountyClaimedNow) {
-      sound8bit.bountyClaimed();
-    } else if (res.editionBonusXp > 0) {
-      sound8bit.specialEdition();
-    } else if (res.unlock.isHolo) {
-      sound8bit.holoCard();
-    } else {
-      sound8bit.syncViewpoint();
+      if (
+        prevCount < MARSALA_POIS.length &&
+        hasCompletedMaxPrestige(res.user.prestige, nextCount)
+      ) {
+        sound8bit.immortalPrestige5();
+      } else if (res.bountyClaimedNow) {
+        sound8bit.bountyClaimed();
+      } else if (res.editionBonusXp > 0) {
+        sound8bit.specialEdition();
+      } else if (res.unlock.isHolo) {
+        sound8bit.holoCard();
+      } else {
+        sound8bit.syncViewpoint();
+      }
+      showToast(`⚡ Sbloccato: ${poi.name}`);
+    } catch (err) {
+      sound8bit.error();
+      showToast(
+        err instanceof Error ? err.message : "Errore sblocco rapido POI.",
+      );
     }
-    showToast(`⚡ Sbloccato: ${poi.name}`);
   };
 
   const handleLockPoi = async (poiId: string) => {
     sound8bit.prime();
-    const res = await api.lockPoi({ poiId });
-    setUser(res.user);
-    setUnlocks(res.unlocks);
-    setEasterEggs(res.easterEggs);
-    setDailyBounty(res.dailyBounty);
-    setTotalXp(res.totalXp);
-    sound8bit.back();
-    const poiName = MARSALA_POIS.find((p) => p.id === poiId)?.name || poiId;
-    showToast(`🔒 Card & territorio ribloccati: ${poiName}`);
+    try {
+      const res = await api.lockPoi({ poiId });
+      setUser(res.user);
+      setUnlocks(res.unlocks);
+      setEasterEggs(res.easterEggs);
+      setDailyBounty(res.dailyBounty);
+      setTotalXp(res.totalXp);
+      sound8bit.back();
+      const poiName = MARSALA_POIS.find((p) => p.id === poiId)?.name || poiId;
+      showToast(`🔒 Card & territorio ribloccati: ${poiName}`);
+    } catch (err) {
+      sound8bit.error();
+      showToast(
+        err instanceof Error ? err.message : "Errore rollback Card/territorio.",
+      );
+    }
   };
 
   const handleUnlockAllPois = async () => {
     sound8bit.prime();
-    const res = await api.unlockAllPois();
-    setUser(res.user);
-    setUnlocks(res.unlocks);
-    setEasterEggs(res.easterEggs);
-    setDailyBounty(res.dailyBounty);
-    setTotalXp(res.totalXp);
-    if (
-      hasCompletedMaxPrestige(
-        res.user.prestige,
-        Object.keys(res.unlocks).length,
-      )
-    ) {
-      sound8bit.immortalPrestige5();
+    try {
+      const res = await api.unlockAllPois();
+      setUser(res.user);
+      setUnlocks(res.unlocks);
+      setEasterEggs(res.easterEggs);
+      setDailyBounty(res.dailyBounty);
+      setTotalXp(res.totalXp);
+      if (
+        hasCompletedMaxPrestige(
+          res.user.prestige,
+          Object.keys(res.unlocks).length,
+        )
+      ) {
+        sound8bit.immortalPrestige5();
+        showToast(
+          `⚜️ 20/20 AL PRESTIGIO ★${MAX_PRESTIGE}! Sbloccati Manto Imperiale ★5, titolo e Medaglia ★5!`,
+        );
+      } else {
+        sound8bit.victoryMedal();
+        showToast("⚡ Tutti i 20 luoghi di Marsala sbloccati!");
+      }
+    } catch (err) {
+      sound8bit.error();
       showToast(
-        `⚜️ 20/20 AL PRESTIGIO ★${MAX_PRESTIGE}! Sbloccati Manto Imperiale ★5, titolo e Medaglia ★5!`,
+        err instanceof Error ? err.message : "Errore sblocco massivo POI.",
       );
-    } else {
-      sound8bit.victoryMedal();
-      showToast("⚡ Tutti i 20 luoghi di Marsala sbloccati!");
     }
   };
 
   const handleLockAllPois = async () => {
     sound8bit.prime();
-    const res = await api.lockPoi({ all: true });
-    setUser(res.user);
-    setUnlocks(res.unlocks);
-    setEasterEggs(res.easterEggs);
-    setDailyBounty(res.dailyBounty);
-    setTotalXp(res.totalXp);
-    sound8bit.back();
-    showToast("🔒 Mappa completamente resettata (0/20)!");
+    try {
+      const res = await api.lockPoi({ all: true });
+      setUser(res.user);
+      setUnlocks(res.unlocks);
+      setEasterEggs(res.easterEggs);
+      setDailyBounty(res.dailyBounty);
+      setTotalXp(res.totalXp);
+      sound8bit.back();
+      showToast("🔒 Mappa completamente resettata (0/20)!");
+    } catch (err) {
+      sound8bit.error();
+      showToast(
+        err instanceof Error ? err.message : "Errore reset mappa Superuser.",
+      );
+    }
   };
 
   const handleAdminEasterEgg = async (
@@ -718,22 +873,31 @@ export default function App() {
     eggId?: string,
   ) => {
     sound8bit.prime();
-    const res = await api.adminEasterEgg({ action, eggId });
-    setEasterEggs(res.easterEggs);
-    setTotalXp(res.totalXp);
-    if (action === "unlock" || action === "unlock_all") {
-      sound8bit.easterEgg();
+    try {
+      const res = await api.adminEasterEgg({ action, eggId });
+      setEasterEggs(res.easterEggs);
+      setTotalXp(res.totalXp);
+      if (action === "unlock" || action === "unlock_all") {
+        sound8bit.easterEgg();
+        showToast(
+          action === "unlock_all"
+            ? "⚡ Tutti i segreti sbloccati!"
+            : "🔓 Segreto sbloccato!",
+        );
+      } else {
+        sound8bit.back();
+        showToast(
+          action === "lock_all"
+            ? "🔒 Tutti i segreti ribloccati!"
+            : "🔒 Segreto ribloccato!",
+        );
+      }
+    } catch (err) {
+      sound8bit.error();
       showToast(
-        action === "unlock_all"
-          ? "⚡ Tutti i segreti sbloccati!"
-          : "🔓 Segreto sbloccato!",
-      );
-    } else {
-      sound8bit.back();
-      showToast(
-        action === "lock_all"
-          ? "🔒 Tutti i segreti ribloccati!"
-          : "🔒 Segreto ribloccato!",
+        err instanceof Error
+          ? err.message
+          : "Errore gestione segreti Superuser.",
       );
     }
   };
@@ -752,17 +916,7 @@ export default function App() {
 
   const handleLogout = () => {
     sound8bit.logout();
-    setStoredToken(null);
-    setUser(null);
-    setUnlocks({});
-    setEasterEggs([]);
-    setDailyBounty(buildFallbackDailyBounty());
-    setNavTargetPoi(null);
-    setWalkingRoute(null);
-    setTotalXp(0);
-    setShowTutorial(false);
-    setShowInfoModal(false);
-    setTheme("default");
+    clearUserSession();
   };
 
   if (booting) {
@@ -822,7 +976,7 @@ export default function App() {
       <AuthScreen
         onAuthenticated={(u) => {
           setUser(u);
-          void loadProgress();
+          void loadProgress(true);
         }}
       />
     );
@@ -960,7 +1114,18 @@ export default function App() {
       )}
 
       {sibillaDialog && (
-        <div className="fixed inset-0 z-[1150] bg-black/85 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Oracolo della Sibilla Lilibetana"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) {
+              sound8bit.click();
+              setSibillaDialog(false);
+            }
+          }}
+          className="fixed inset-0 z-[1150] bg-black/85 flex items-center justify-center p-4"
+        >
           <div className="nes-box-gold max-w-md p-5 text-center">
             <p className="text-5xl mb-2">🔮</p>
             <h3 className="font-pixel text-xs text-[#4cc9f0] mb-3">
@@ -984,7 +1149,18 @@ export default function App() {
       )}
 
       {showPrestigeConfirm && user.prestige < MAX_PRESTIGE && (
-        <div className="fixed inset-0 z-[1150] bg-black/85 flex items-center justify-center p-4">
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Conferma attivazione Prestigio"
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !activatingPrestige) {
+              sound8bit.back();
+              setShowPrestigeConfirm(false);
+            }
+          }}
+          className="fixed inset-0 z-[1150] bg-black/85 flex items-center justify-center p-4"
+        >
           <div className="nes-box-gold holo-card max-w-md p-5 text-center">
             <p className="text-5xl mb-2">⚡</p>
             <h3 className="font-pixel text-xs text-[#f0abfc] mb-3">

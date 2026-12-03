@@ -503,13 +503,23 @@ export const TravelPostcardModal: React.FC<TravelPostcardModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[1100] bg-black/90 flex items-end sm:items-center justify-center sm:p-3">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Cartolina di Viaggio"
+      onClick={(e) => {
+        if (e.target === e.currentTarget && !sharing) onClose();
+      }}
+      className="fixed inset-0 z-[1100] bg-black/90 flex items-end sm:items-center justify-center sm:p-3"
+    >
       <div className="nes-box-gold w-full sm:max-w-md max-h-[92dvh] overflow-y-auto p-4 safe-bottom text-center">
         <div className="flex justify-between items-center border-b-[3px] border-[#2e3d6b] pb-2.5 mb-2.5">
           <h3 className="font-pixel text-[10px] text-[#ffd166]">
             📮 CARTOLINA DI VIAGGIO
           </h3>
           <button
+            type="button"
+            aria-label="Chiudi cartolina"
             onClick={onClose}
             className="nes-btn w-10 h-10 bg-[#ff4d6d] text-white text-[10px]"
           >

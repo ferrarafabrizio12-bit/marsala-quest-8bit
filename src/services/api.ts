@@ -22,13 +22,44 @@ const API_BASE = (import.meta.env.VITE_API_URL || "")
   .trim()
   .replace(/\/+$/, "");
 
+export class ApiError extends Error {
+  constructor(
+    public readonly status: number,
+    message: string,
+  ) {
+    super(message);
+    this.name = "ApiError";
+  }
+}
+
+let onUnauthorizedHandler: ((message: string) => void) | null = null;
+export function setOnUnauthorized(
+  handler: ((message: string) => void) | null,
+): void {
+  onUnauthorizedHandler = handler;
+}
+
+const AUTH_CREDENTIAL_PATHS = new Set([
+  "/auth/login",
+  "/auth/register",
+  "/auth/account",
+]);
+
 export function getStoredToken(): string | null {
-  return localStorage.getItem(TOKEN_KEY);
+  try {
+    return localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
 }
 
 export function setStoredToken(token: string | null): void {
-  if (token) localStorage.setItem(TOKEN_KEY, token);
-  else localStorage.removeItem(TOKEN_KEY);
+  try {
+    if (token) localStorage.setItem(TOKEN_KEY, token);
+    else localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // Ignora errori di accesso a localStorage in ambienti restrittivi
+  }
 }
 
 async function request<T>(
@@ -60,7 +91,23 @@ async function request<T>(
     });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      throw new Error(data.error || `Errore HTTP ${res.status}`);
+      const fallbackMsg =
+        res.status === 502 || res.status === 503 || res.status === 504
+          ? "Il server è momentaneamente non disponibile o in avvio. Riprova tra qualche secondo."
+          : `Errore HTTP ${res.status}`;
+      const message =
+        typeof data.error === "string" && data.error ? data.error : fallbackMsg;
+
+      if (
+        res.status === 401 &&
+        token &&
+        !AUTH_CREDENTIAL_PATHS.has(path) &&
+        onUnauthorizedHandler
+      ) {
+        onUnauthorizedHandler(message);
+      }
+
+      throw new ApiError(res.status, message);
     }
     return data as T;
   } catch (err) {

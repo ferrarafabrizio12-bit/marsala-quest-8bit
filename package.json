@@ -5,6 +5,8 @@
   "type": "module",
   "scripts": {
     "dev": "concurrently -k -n API,WEB -c cyan,yellow \"tsx watch server/index.ts\" \"vite\"",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
     "build": "tsc && vite build",
     "start": "tsx server/index.ts",
     "preview": "vite preview"

@@ -132,7 +132,12 @@ export const OnboardingTutorialModal: React.FC<
   };
 
   return (
-    <div className="fixed inset-0 z-[1200] bg-black/90 flex items-center justify-center p-3 sm:p-4">
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label="Tutorial di benvenuto"
+      className="fixed inset-0 z-[1200] bg-black/90 flex items-center justify-center p-3 sm:p-4"
+    >
       <div className="nes-box-gold w-full max-w-md max-h-[90dvh] overflow-y-auto p-4 sm:p-5 flex flex-col">
         <div className="flex items-center justify-between gap-2 border-b-[3px] border-[#2e3d6b] pb-2.5 mb-3">
           <span
